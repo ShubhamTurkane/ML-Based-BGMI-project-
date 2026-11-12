@@ -18,6 +18,8 @@ desktop.ini
 .vercel/
 backend/app/ml/artifacts/*
 !backend/app/ml/artifacts/.gitkeep
+!backend/app/ml/artifacts/model.joblib
+!backend/app/ml/artifacts/metadata.json
 backend/app/data/raw/*
 !backend/app/data/raw/.gitkeep
 backend/app/data/processed/*
