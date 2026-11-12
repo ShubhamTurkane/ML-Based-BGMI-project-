@@ -1,0 +1,92 @@
+# CheatCheck-BGMI training dataset card
+
+## Purpose
+
+`backend/app/data/processed/train.csv` is the training table for the RandomForest `MultiOutputClassifier` that predicts three independent binary labels from a BGMI stats screenshot: `aimbot`, `recoil_script`, `wallhack`. It exists because no labelled real-player data was available. `backend/app/data/processed/edge_cases.csv` is a separate testing-only file for the app's "need more data" path and must never be used for training.
+
+## What this data is
+
+**The data is SIMULATED.** Every row is drawn by `backend/app/data/generate_dataset.py` from rules given by one competitive BGMI player (7 years of experience), plus assumptions listed below. Rows tagged `profile=real` appear only if a hand-collected CSV was merged with `--merge`; those rows are validated against the same rules and dropped if they break them.
+
+A model trained on this data reproduces expert-defined rules, and results on it do not prove real-world cheat detection.
+
+## Expert rules (ground truth, from the expert)
+
+| Rule | Statement | How the generator and validator apply it |
+|---|---|---|
+| R1 | A legit player's headshot rate stays between 0 and 20 percent. 0 to 13 is normal, 14 to 18 very skilled, 19 to 20 exceptional. Above 20 is a cheater. | `headshot_pct` is the only such column. Legit rows are drawn from three bands (72 / 25 / 3 percent) and never exceed 20.0. Any row above 20 must have `aimbot=1`. |
+| R2 | K/D alone never decides. Legit K/D 15 to 20 is possible at headshot 20 or less. Headshot above 20 is a cheater even at K/D 2 to 3. | Aimbot rows keep 35 percent of their K/D mass between 1.5 and 5, so the low-K/D cheater is well represented. Legit elite rows reach K/D 19.99. |
+| R3 | K/D of 40 to 50 is 100 percent a cheater, whatever the headshot. | `kd_extreme` rows have K/D 40 or more and half of them have headshot 20 or less. Validation rejects any row with K/D of 40 or more and all labels 0. |
+| R4 | Fewer than 20 matches gets no verdict ("need more data"). | `train.csv` has `matches >= 20` only. Validation rejects anything lower. |
+| R5 | K/D 20 to 40 with headshot 20 or less is undecided. | The generator emits no such rows and validation rejects them. The zone is treated as 20.00 up to, but not including, 40.00, so K/D 20.00 counts as inside it. Legit rows stop at 19.99. |
+
+## Archetypes
+
+Shares are of all rows (default 3000). All numbers live in the `CONFIG` dict at the top of the generator.
+
+| Archetype | Share | Labels (aimbot / recoil / wallhack) | Key ranges |
+|---|---|---|---|
+| casual | 20% | 0 / 0 / 0 | matches median 150, K/D 0.4 to 1.6, damage 150 to 350, win rate 0.01 to 0.05, top10 rate 0.08 to 0.25 |
+| average | 24% | 0 / 0 / 0 | matches median 400, K/D 1.2 to 3, damage 300 to 550, win rate 0.03 to 0.10, top10 rate 0.20 to 0.40 |
+| skilled | 12% | 0 / 0 / 0 | K/D 3 to 10, damage 500 to 850, win rate 0.08 to 0.22, top10 rate 0.30 to 0.60 |
+| elite | 4% | 0 / 0 / 0 | matches 1000 to 20000, K/D 10 to 20, damage 700 to 1100, win rate 0.12 to 0.32, top10 rate 0.40 to 0.70 |
+| aimbot_only | 12% | 1 / 0 / 0 | headshot above 20 (21 to 25: 30%, 26 to 40: 45%, 41 to 50: 15%, 51 to 70: 10%); K/D mixture 1.5 to 5 (35%), 5 to 15 (35%), 15 to 25 (20%), 25 to 50 (10%); damage and rates follow K/D |
+| kd_extreme | 4% | 1 / 40% / 25% | K/D 40 to 50 (90%) or 50 to 55 (10%); headshot 5 to 50, half at 20 or below |
+| recoil_script_only | 6% | 0 / 1 / 0 | headshot 12 to 20.0, damage per match 900 to 1500, K/D 4 to 15 |
+| wallhack_only | 6% | 0 / 0 / 1 | headshot 8 to 20.0, top10 rate 0.55 to 0.90, win rate 0.20 to 0.50, K/D 5 to 19 |
+| aimbot_recoil | 4% | 1 / 1 / 0 | blend of the two profiles; headshot above 20 |
+| aimbot_wallhack | 4% | 1 / 0 / 1 | blend of the two profiles; headshot above 20 |
+| recoil_wallhack | 2% | 0 / 1 / 1 | blend of the two profiles; headshot 20.0 or less |
+| all_three | 2% | 1 / 1 / 1 | blend of the three profiles; headshot above 20 |
+
+Cheater matches are lognormal with median about 250 (minimum 20, cap 200000). In a blend, K/D is the geometric mean of the component K/Ds, damage and rates are the mean of the component values, and headshot comes from the aimbot profile when `aimbot=1`.
+
+Prevalence follows from these shares: aimbot 0.26 exactly, recoil_script about 0.156 and wallhack about 0.150 (the `kd_extreme` coin flips add to the 0.14 each that the clean archetypes give). The 0.14 targets in the request are therefore met within about 0.015, not exactly.
+
+## Expert rules versus assumptions
+
+**Expert rules:** R1 to R5 above, including the three headshot bands for legit players and the requirement that a headshot above 20 means a cheater.
+
+**Assumptions (not from the expert):**
+
+- The entire `recoil_script` profile: headshot 12 to 20.0, damage per match 900 to 1500, K/D 4 to 15.
+- The entire `wallhack` profile: headshot 8 to 20.0, top10 rate 0.55 to 0.90, win rate 0.20 to 0.50, K/D 5 to 19.
+- The label combinations and their shares, and the 40 percent and 25 percent extra-label chances on `kd_extreme`.
+- The shares of each archetype, the K/D and headshot mixtures inside `aimbot_only`, and every non-headshot, non-K/D range (damage, win rate, top10 rate) for all archetypes.
+- Matches for `skilled` (lognormal, median 900), the lognormal spreads, and the cheater median of 250.
+- The correlation structure: a Gaussian copula over K/D, damage, top10 rate and win rate with K/D-damage 0.7, K/D-top10 0.6, win-top10 0.8 as requested, plus K/D-win 0.5, damage-top10 0.5 and damage-win 0.4 chosen to keep the matrix positive definite.
+- Small samples (20 to 60 matches): wins and top10 are binomial, and K/D spread is widened up to 1.8 times.
+- The 7 percent independent blank rate on `wins`, `top10` and `damage`.
+
+Recoil and wallhack rows with headshot 20 or less overlap heavily with legit skilled and elite players on headshot and K/D. Whatever a model learns to separate them rests on the assumed damage and rate profiles above.
+
+## The undecided K/D 20 to 40 zone
+
+The expert gave no rule for K/D 20 to 40 with headshot 20 or less, so the data contains no such rows. A model trained here has seen nothing in that region and its output there is extrapolation. The app should treat that region as undecided rather than trust a score.
+
+## Why matches below 20 are excluded
+
+With fewer than 20 matches, K/D, headshot and rates are too noisy for a verdict, and any label would be a guess. `train.csv` therefore has `matches >= 20` only. `edge_cases.csv` holds 100 rows with 1 to 19 matches (all labels 0, `profile=insufficient_data`, IDs prefixed `E`) purely to test the "need more data" path.
+
+## Columns
+
+Core: `matches`, `kd_ratio` (2 decimals), `headshot_pct` (percentage points, 1 decimal). Optional, independently blank in about 7 percent of rows (empty cell, never 0 or the text NaN): `wins`, `top10`, `damage`. Labels: `aimbot`, `recoil_script`, `wallhack`. Audit columns ignored by the trainer: `player_id` (`P` prefix generated, `R` prefix real, `E` prefix edge cases) and `profile`.
+
+`damage` depends on the backend setting `damage_field_mode`. If it equals `average`, `damage` is average damage per match (0 to 5000). Otherwise it is the lifetime total (0 to matches times 5000). The generator reads the setting through `get_settings()`, or `--damage-mode` overrides it. A file generated in one mode is wrong for a backend set to the other, so regenerate after changing the setting.
+
+## Seed and regeneration
+
+Default seed 42, using `numpy.random.default_rng(seed)`. The same seed, row count, options and library versions give a byte-identical file; the edge-case file uses its own stream derived from the seed and never changes `train.csv`.
+
+```powershell
+cd "C:\CheatCheck-BGMI\backend"
+.\.venv\Scripts\python.exe -m app.data.generate_dataset --rows 3000 --seed 42 --edge-cases-out app/data/processed/edge_cases.csv
+.\.venv\Scripts\python.exe -m app.data.generate_dataset --check app/data/processed/train.csv
+.\.venv\Scripts\python.exe -m pytest tests -q
+```
+
+Options: `--rows`, `--seed`, `--out`, `--damage-mode average|total`, `--label-noise` (default 0.0; above 0 the expert-rule invariants become warnings because random flips contradict them), `--merge real.csv`, `--check file.csv`, `--edge-cases-out path`. A generated file is validated before it replaces the output path; if validation fails nothing is written and the exit code is 2.
+
+## Limits
+
+This is simulated data built from one expert's rules and the assumptions above. A model trained on it reproduces those rules, and its accuracy on this data says nothing about how well it detects cheating in real players. Treat verdicts as a rules-based screening aid, and replace or supplement the simulated rows with validated real-player data before relying on them.

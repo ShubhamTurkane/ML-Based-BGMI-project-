@@ -1,0 +1,266 @@
+from typing import Any
+
+import pytest
+
+from app.core.ocr import Token
+from app.core.parser import ParsedStats, parse_stats
+from app.core.validators import ensure_sufficient
+from app.schemas.analysis import AppError
+
+DEFAULT_CONFIDENCE = 0.9
+CHAR_WIDTH = 12.0
+TOKEN_HEIGHT = 24.0
+ROW_GAP = 60.0
+LABEL_X = 100.0
+VALUE_X = 360.0
+HISTORY_Y = 700.0
+TILE_COLUMNS = 3
+TILE_STEP_X = 220.0
+TILE_STEP_Y = 140.0
+TILE_LABEL_WIDTH = 140.0
+TILE_VALUE_WIDTH = 80.0
+TILE_VALUE_OFFSET_X = 30.0
+TILE_VALUE_OFFSET_Y = 40.0
+
+EXAMPLE_PAIRS: list[tuple[str, str]] = [
+    ("Matches", "284"),
+    ("K/D Ratio", "12.6"),
+    ("Headshot %", "78.4%"),
+    ("Wins", "112"),
+    ("Top 10", "215"),
+    ("Damage", "2573"),
+]
+
+KD_HISTORY: list[float] = [2.5, 3.1, 3.4, 3.3, 4.0, 5.2, 12.6]
+STAT_NAMES = ("matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage")
+
+
+def make_token(
+    text: str,
+    x: float,
+    y: float,
+    width: float | None = None,
+    confidence: float = DEFAULT_CONFIDENCE,
+) -> Token:
+    span = width if width is not None else max(len(text), 1) * CHAR_WIDTH
+    return Token(
+        text=text,
+        confidence=confidence,
+        x1=x,
+        y1=y,
+        x2=x + span,
+        y2=y + TOKEN_HEIGHT,
+    )
+
+
+def inline_tokens(
+    pairs: list[tuple[str, str]], confidence: float = DEFAULT_CONFIDENCE
+) -> list[Token]:
+    tokens: list[Token] = []
+    for index, (label, value) in enumerate(pairs):
+        y = 100.0 + index * ROW_GAP
+        tokens.append(make_token(label, LABEL_X, y, confidence=confidence))
+        tokens.append(make_token(value, VALUE_X, y, confidence=confidence))
+    return tokens
+
+
+def stacked_tokens(pairs: list[tuple[str, str]]) -> list[Token]:
+    tokens: list[Token] = []
+    for index, (label, value) in enumerate(pairs):
+        row, column = divmod(index, TILE_COLUMNS)
+        x = LABEL_X + column * TILE_STEP_X
+        y = 100.0 + row * TILE_STEP_Y
+        tokens.append(make_token(label, x, y, width=TILE_LABEL_WIDTH))
+        tokens.append(
+            make_token(
+                value,
+                x + TILE_VALUE_OFFSET_X,
+                y + TILE_VALUE_OFFSET_Y,
+                width=TILE_VALUE_WIDTH,
+            )
+        )
+    return tokens
+
+
+def history_tokens(header: str, values: list[float], vertical: bool = False) -> list[Token]:
+    tokens = [make_token(header, LABEL_X, HISTORY_Y, width=200.0)]
+    for index, value in enumerate(values):
+        if vertical:
+            x = LABEL_X
+            y = HISTORY_Y + 50.0 + index * 36.0
+        else:
+            x = LABEL_X + index * 90.0
+            y = HISTORY_Y + 50.0
+        tokens.append(make_token(str(value), x, y, width=50.0))
+    return tokens
+
+
+def with_pair(
+    index: int, label: str | None = None, value: str | None = None
+) -> list[tuple[str, str]]:
+    pairs = list(EXAMPLE_PAIRS)
+    current_label, current_value = pairs[index]
+    pairs[index] = (label or current_label, value or current_value)
+    return pairs
+
+
+def assert_example(parsed: ParsedStats) -> None:
+    assert parsed.matches == 284
+    assert parsed.kd_ratio == pytest.approx(12.6)
+    assert parsed.headshot_pct == pytest.approx(78.4)
+    assert parsed.wins == 112
+    assert parsed.top10 == 215
+    assert parsed.damage == 2573
+
+
+def stats_of(parsed: ParsedStats) -> dict[str, Any]:
+    return {name: getattr(parsed, name) for name in STAT_NAMES}
+
+
+def test_inline_layout_reads_every_field() -> None:
+    parsed = parse_stats(inline_tokens(EXAMPLE_PAIRS))
+    assert_example(parsed)
+    assert parsed.kd_history is None
+
+
+def test_stacked_tile_layout_reads_every_field() -> None:
+    parsed = parse_stats(stacked_tokens(EXAMPLE_PAIRS))
+    assert_example(parsed)
+    assert parsed.kd_history is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param("1Z.6", 12.6, id="z-for-two"),
+        pytest.param("O.5", 0.5, id="letter-o-for-zero"),
+        pytest.param("l2.6", 12.6, id="lowercase-l-for-one"),
+        pytest.param("12,6", 12.6, id="comma-decimal"),
+    ],
+)
+def test_ocr_confusions_in_kd_ratio(text: str, expected: float) -> None:
+    parsed = parse_stats(inline_tokens(with_pair(1, value=text)))
+    assert parsed.kd_ratio == pytest.approx(expected)
+    assert parsed.matches == 284
+
+
+@pytest.mark.parametrize("text", ["2,573", "2573", "2 573"])
+def test_thousands_separators_in_damage(text: str) -> None:
+    parsed = parse_stats(inline_tokens(with_pair(5, value=text)))
+    assert parsed.damage == 2573
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("78.4%", id="percent-sign"),
+        pytest.param("0.784", id="fraction"),
+        pytest.param("784", id="lost-decimal"),
+        pytest.param("78.4", id="plain"),
+    ],
+)
+def test_headshot_formats_normalise_to_percent(text: str) -> None:
+    parsed = parse_stats(inline_tokens(with_pair(2, value=text)))
+    assert parsed.headshot_pct == pytest.approx(78.4)
+
+
+@pytest.mark.parametrize("text", ["7840", "1500"])
+def test_headshot_beyond_recovery_is_missing(text: str) -> None:
+    parsed = parse_stats(inline_tokens(with_pair(2, value=text)))
+    assert parsed.headshot_pct is None
+    assert parsed.matches == 284
+
+
+@pytest.mark.parametrize(
+    "index, typo",
+    [
+        pytest.param(0, "Matchs", id="matches"),
+        pytest.param(1, "K/D Ratlo", id="kd-ratio"),
+        pytest.param(2, "Headshpt %", id="headshot"),
+        pytest.param(5, "Damge", id="damage"),
+    ],
+)
+def test_fuzzy_label_typos_are_recovered(index: int, typo: str) -> None:
+    parsed = parse_stats(inline_tokens(with_pair(index, label=typo)))
+    assert_example(parsed)
+
+
+def test_value_token_is_consumed_by_only_one_field() -> None:
+    tokens = [
+        make_token("Wins", LABEL_X, 100.0),
+        make_token("Damage", 260.0, 100.0),
+        make_token("112", 460.0, 100.0),
+    ]
+    parsed = parse_stats(tokens)
+    assigned = [value for value in (parsed.wins, parsed.damage) if value is not None]
+    assert assigned == [112]
+
+
+def test_missing_required_field_is_reported() -> None:
+    pairs = [pair for index, pair in enumerate(EXAMPLE_PAIRS) if index != 2]
+    parsed = parse_stats(inline_tokens(pairs))
+    assert parsed.matches == 284
+    assert parsed.kd_ratio == pytest.approx(12.6)
+    assert parsed.headshot_pct is None
+    with pytest.raises(AppError) as raised:
+        ensure_sufficient(stats_of(parsed))
+    assert raised.value.code == "insufficient_stats"
+    assert raised.value.status_code == 422
+    assert list(raised.value.missing_fields or []) == ["headshot_pct"]
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        pytest.param([], id="empty"),
+        pytest.param(
+            [make_token("Season 12", LABEL_X, 100.0), make_token("PLAY", 400.0, 100.0)],
+            id="unrelated-text",
+        ),
+    ],
+)
+def test_nothing_recognisable_yields_empty_result(tokens: list[Token]) -> None:
+    parsed = parse_stats(tokens)
+    assert all(value is None for value in stats_of(parsed).values())
+    assert parsed.kd_history is None
+
+
+@pytest.mark.parametrize("header", ["Last 7 Days", "LAST 7 DAYS", "7 Days", "Recent"])
+def test_kd_history_is_read_from_a_row_under_its_header(header: str) -> None:
+    tokens = inline_tokens(EXAMPLE_PAIRS) + history_tokens(header, KD_HISTORY)
+    parsed = parse_stats(tokens)
+    assert parsed.kd_history == pytest.approx(KD_HISTORY)
+    assert_example(parsed)
+
+
+def test_kd_history_is_read_from_a_column_under_its_header() -> None:
+    tokens = inline_tokens(EXAMPLE_PAIRS) + history_tokens(
+        "Last 7 Days", KD_HISTORY, vertical=True
+    )
+    parsed = parse_stats(tokens)
+    assert parsed.kd_history == pytest.approx(KD_HISTORY)
+    assert_example(parsed)
+
+
+def test_kd_history_is_absent_without_a_header() -> None:
+    tokens = inline_tokens(EXAMPLE_PAIRS) + history_tokens("Season Summary", KD_HISTORY)
+    parsed = parse_stats(tokens)
+    assert parsed.kd_history is None
+    assert_example(parsed)
+
+
+def test_kd_history_is_absent_when_values_are_missing() -> None:
+    tokens = inline_tokens(EXAMPLE_PAIRS) + history_tokens("Last 7 Days", KD_HISTORY[:5])
+    parsed = parse_stats(tokens)
+    assert parsed.kd_history is None
+    assert_example(parsed)
+
+
+def test_kd_history_is_absent_when_no_history_tokens_exist() -> None:
+    parsed = parse_stats(inline_tokens(EXAMPLE_PAIRS))
+    assert parsed.kd_history is None
+
+
+def test_mean_confidence_reflects_token_confidence() -> None:
+    parsed = parse_stats(inline_tokens(EXAMPLE_PAIRS, confidence=0.8))
+    assert parsed.mean_confidence == pytest.approx(0.8, abs=0.01)

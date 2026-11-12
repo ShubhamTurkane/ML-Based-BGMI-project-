@@ -1,0 +1,540 @@
+import math
+import re
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+
+from app.core.ocr import Token
+
+FUZZY_RATIO = 0.85
+SAME_ROW_OVERLAP_RATIO = 0.5
+RIGHT_TOLERANCE = 2.0
+BELOW_GAP_FACTOR = 3.0
+VALUE_RADIUS_FACTOR = 4.0
+ALIGNMENT_TOLERANCE_FACTOR = 0.6
+HISTORY_MIN_VALUES = 7
+FIELD_ORDER = ("matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage")
+
+LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "matches": (
+        "matches",
+        "matches played",
+        "total matches",
+        "match played",
+        "games played",
+        "total games",
+        "games",
+        "match",
+    ),
+    "kd_ratio": (
+        "k/d",
+        "kd",
+        "k/d ratio",
+        "kd ratio",
+        "kid",
+        "kid ratio",
+        "kill death",
+        "kill/death",
+        "kill death ratio",
+        "kill/death ratio",
+        "k/d avg",
+        "kills/deaths",
+    ),
+    "headshot_pct": (
+        "headshot %",
+        "headshot rate",
+        "headshot",
+        "headshots",
+        "headshot percentage",
+        "hs %",
+        "hs rate",
+    ),
+    "wins": (
+        "wins",
+        "win",
+        "total wins",
+        "chicken dinner",
+        "chicken dinners",
+        "dinners",
+    ),
+    "top10": (
+        "top 10",
+        "top10",
+        "top 10s",
+        "top tens",
+        "top 10 finishes",
+        "top 10 rate",
+    ),
+    "damage": (
+        "damage",
+        "avg damage",
+        "average damage",
+        "damage dealt",
+        "avg. damage",
+        "avg dmg",
+        "dmg",
+        "damage per match",
+        "damage/match",
+    ),
+}
+
+LABEL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "matches": (
+        re.compile(r"^(total\s+)?match(es)?(\s+played)?$"),
+        re.compile(r"^(total\s+)?games?(\s+played)?$"),
+    ),
+    "kd_ratio": (
+        re.compile(r"^k\s*[./]?\s*d\.?(\s+ratio)?$"),
+        re.compile(r"^kills?\s*[./-]\s*deaths?(\s+ratio)?$"),
+        re.compile(r"^k/d\s+avg$"),
+    ),
+    "headshot_pct": (re.compile(r"^head\s*-?\s*shots?(\s+(%|rate|percentage))?$"),),
+    "wins": (
+        re.compile(r"^(chicken\s+)?dinners?$"),
+        re.compile(r"^(total\s+)?wins?$"),
+    ),
+    "top10": (
+        re.compile(r"^top[\s-]*10s?$"),
+        re.compile(r"^top\s+ten(s)?$"),
+    ),
+    "damage": (
+        re.compile(r"^(avg\.?|average)?\s*damage(\s+(dealt|per\s*match|per\s*game))?$"),
+        re.compile(r"^(avg\.?|average)?\s*dmg$"),
+    ),
+}
+
+HISTORY_HEADER_PATTERN = re.compile(r"last\s*7\s*days|7\s*days|recent")
+COMMA_THOUSANDS_PATTERN = re.compile(r"^\d{1,3}(,\d{3})+(\.\d+)?$")
+DOT_THOUSANDS_PATTERN = re.compile(r"^\d{1,3}(\.\d{3}){2,}$")
+SPACE_THOUSANDS_PATTERN = re.compile(r"^\d{1,3}( \d{3})+$")
+COMMA_DECIMAL_PATTERN = re.compile(r"^\d+,\d{1,2}$")
+NON_NUMERIC_PATTERN = re.compile(r"[^0-9.,+\- ]")
+DIGIT_FIXES = str.maketrans(
+    {"o": "0", "O": "0", "l": "1", "I": "1", "s": "5", "S": "5", "b": "8", "B": "8", "z": "2", "Z": "2"}
+)
+
+
+@dataclass
+class ParsedStats:
+    matches: float | None = None
+    kd_ratio: float | None = None
+    headshot_pct: float | None = None
+    wins: float | None = None
+    top10: float | None = None
+    damage: float | None = None
+    kd_history: list[float] | None = None
+    mean_confidence: float = 0.0
+
+
+@dataclass(frozen=True)
+class NumberValue:
+    value: float
+    is_percent: bool
+    has_decimal: bool
+    clean: bool
+
+
+def parse_stats(tokens: list[Token]) -> ParsedStats:
+    parsed = ParsedStats()
+    consumed: set[int] = set()
+    used_confidences: list[float] = []
+    for field_name in FIELD_ORDER:
+        match_field_exact(parsed, tokens, field_name, consumed, used_confidences)
+    for field_name in FIELD_ORDER:
+        if get_field_value(parsed, field_name) is None:
+            match_field_fuzzy(parsed, tokens, field_name, consumed, used_confidences)
+    parsed.kd_history = extract_kd_history(tokens, consumed)
+    parsed.mean_confidence = average_confidence(used_confidences)
+    return parsed
+
+
+def get_field_value(parsed: ParsedStats, field_name: str) -> float | None:
+    return getattr(parsed, field_name)
+
+
+def match_field_exact(
+    parsed: ParsedStats,
+    tokens: list[Token],
+    field_name: str,
+    consumed: set[int],
+    used_confidences: list[float],
+) -> None:
+    label_indices = [
+        index
+        for index, token in enumerate(tokens)
+        if index not in consumed and is_exact_label(token, field_name)
+    ]
+    associate_value(parsed, tokens, field_name, label_indices, consumed, used_confidences)
+
+
+def match_field_fuzzy(
+    parsed: ParsedStats,
+    tokens: list[Token],
+    field_name: str,
+    consumed: set[int],
+    used_confidences: list[float],
+) -> None:
+    best_index: int | None = None
+    best_ratio = 0.0
+    for index, token in enumerate(tokens):
+        if index in consumed or not has_letter(token.text):
+            continue
+        ratio = label_similarity(token, field_name)
+        if ratio >= FUZZY_RATIO and ratio > best_ratio:
+            best_ratio = ratio
+            best_index = index
+    if best_index is not None:
+        associate_value(parsed, tokens, field_name, [best_index], consumed, used_confidences)
+
+
+def is_exact_label(token: Token, field_name: str) -> bool:
+    if not has_letter(token.text):
+        return False
+    normalized = normalize_label(token.text)
+    if not normalized:
+        return False
+    if normalized in LABEL_SYNONYMS[field_name]:
+        return True
+    return any(pattern.match(normalized) for pattern in LABEL_PATTERNS[field_name])
+
+
+def label_similarity(token: Token, field_name: str) -> float:
+    normalized = normalize_label(token.text)
+    if not normalized:
+        return 0.0
+    synonyms = LABEL_SYNONYMS[field_name]
+    return max(SequenceMatcher(None, normalized, synonym).ratio() for synonym in synonyms)
+
+
+def associate_value(
+    parsed: ParsedStats,
+    tokens: list[Token],
+    field_name: str,
+    label_indices: list[int],
+    consumed: set[int],
+    used_confidences: list[float],
+) -> None:
+    for label_index in label_indices:
+        label = tokens[label_index]
+        candidates = numeric_candidates(tokens, consumed | {label_index})
+        position = find_value_position(candidates, label)
+        if position is None:
+            continue
+        value_index, value_token, number = candidates[position]
+        consumed.add(label_index)
+        consumed.add(value_index)
+        used_confidences.append(label.confidence)
+        used_confidences.append(value_token.confidence)
+        assign_value(parsed, field_name, number)
+        return
+
+
+def numeric_candidates(
+    tokens: list[Token],
+    excluded: set[int],
+) -> list[tuple[int, Token, NumberValue]]:
+    candidates: list[tuple[int, Token, NumberValue]] = []
+    for index, token in enumerate(tokens):
+        if index in excluded:
+            continue
+        number = parse_number(token.text)
+        if number is None or not number.clean:
+            continue
+        candidates.append((index, token, number))
+    return candidates
+
+
+def find_value_position(
+    candidates: list[tuple[int, Token, NumberValue]],
+    label: Token,
+) -> int | None:
+    position = nearest_right_same_row(candidates, label)
+    if position is not None:
+        return position
+    position = nearest_below_in_span(candidates, label)
+    if position is not None:
+        return position
+    return nearest_within_radius(candidates, label)
+
+
+def nearest_right_same_row(
+    candidates: list[tuple[int, Token, NumberValue]],
+    label: Token,
+) -> int | None:
+    best_position: int | None = None
+    best_gap: float | None = None
+    for position, (_index, token, _number) in enumerate(candidates):
+        if not same_row(label, token):
+            continue
+        if token.x1 < label.x2 - RIGHT_TOLERANCE:
+            continue
+        gap = token.x1 - label.x2
+        if best_gap is None or gap < best_gap:
+            best_position = position
+            best_gap = gap
+    return best_position
+
+
+def nearest_below_in_span(
+    candidates: list[tuple[int, Token, NumberValue]],
+    label: Token,
+) -> int | None:
+    best_position: int | None = None
+    best_gap: float | None = None
+    max_gap = max(label.height, 1.0) * BELOW_GAP_FACTOR
+    for position, (_index, token, _number) in enumerate(candidates):
+        if token.y1 < label.y2 - RIGHT_TOLERANCE:
+            continue
+        gap = token.y1 - label.y2
+        if gap > max_gap:
+            continue
+        if not within_horizontal_span(token, label):
+            continue
+        if best_gap is None or gap < best_gap:
+            best_position = position
+            best_gap = gap
+    return best_position
+
+
+def nearest_within_radius(
+    candidates: list[tuple[int, Token, NumberValue]],
+    label: Token,
+) -> int | None:
+    radius = max(label.height, 1.0) * VALUE_RADIUS_FACTOR
+    best_position: int | None = None
+    best_distance: float | None = None
+    for position, (_index, token, _number) in enumerate(candidates):
+        distance = math.hypot(token.cx - label.cx, token.cy - label.cy)
+        if distance > radius:
+            continue
+        if best_distance is None or distance < best_distance:
+            best_position = position
+            best_distance = distance
+    return best_position
+
+
+def same_row(first: Token, second: Token) -> bool:
+    overlap = min(first.y2, second.y2) - max(first.y1, second.y1)
+    if overlap <= 0.0:
+        return False
+    smaller_height = min(first.height, second.height)
+    if smaller_height <= 0.0:
+        return False
+    return overlap >= smaller_height * SAME_ROW_OVERLAP_RATIO
+
+
+def within_horizontal_span(token: Token, label: Token) -> bool:
+    if label.x1 <= token.cx <= label.x2:
+        return True
+    overlap = min(token.x2, label.x2) - max(token.x1, label.x1)
+    return overlap > 0.0
+
+
+def assign_value(parsed: ParsedStats, field_name: str, number: NumberValue) -> None:
+    value: float | None = number.value
+    if field_name == "headshot_pct":
+        value = correct_percentage(number)
+    setattr(parsed, field_name, value)
+
+
+def correct_percentage(number: NumberValue) -> float | None:
+    value = number.value
+    if not math.isfinite(value):
+        return None
+    if not number.is_percent and number.has_decimal and 0.0 <= value <= 1.0:
+        return value * 100.0
+    if 100.0 < value <= 1000.0:
+        return value / 10.0
+    if 0.0 <= value <= 100.0:
+        return value
+    return None
+
+
+def extract_kd_history(tokens: list[Token], consumed: set[int]) -> list[float] | None:
+    header_index = find_history_header(tokens)
+    if header_index is None:
+        return None
+    header = tokens[header_index]
+    candidates = history_candidates(tokens, consumed)
+    if len(candidates) < HISTORY_MIN_VALUES:
+        return None
+    row_values = consistent_history_row(header, candidates)
+    if row_values is not None:
+        return row_values
+    return consistent_history_column(header, candidates)
+
+
+def find_history_header(tokens: list[Token]) -> int | None:
+    for index, token in enumerate(tokens):
+        if HISTORY_HEADER_PATTERN.search(normalize_label(token.text)):
+            return index
+    return None
+
+
+def history_candidates(tokens: list[Token], consumed: set[int]) -> list[tuple[int, Token, NumberValue]]:
+    candidates: list[tuple[int, Token, NumberValue]] = []
+    for index, token in enumerate(tokens):
+        if index in consumed:
+            continue
+        number = parse_number(token.text)
+        if number is None or not number.clean:
+            continue
+        candidates.append((index, token, number))
+    return candidates
+
+
+def consistent_history_row(
+    header: Token,
+    candidates: list[tuple[int, Token, NumberValue]],
+) -> list[float] | None:
+    tolerance = alignment_tolerance(candidates)
+    rows = group_into_rows(candidates, tolerance)
+    best_row: list[tuple[int, Token, NumberValue]] | None = None
+    best_distance: float | None = None
+    for row in rows:
+        row_cy = row[0][1].cy
+        if row_cy < header.cy - tolerance:
+            continue
+        if len(row) < HISTORY_MIN_VALUES:
+            continue
+        distance = abs(row_cy - header.cy)
+        if best_distance is None or distance < best_distance:
+            best_row = row
+            best_distance = distance
+    if best_row is None:
+        return None
+    ordered = sorted(best_row, key=lambda entry: entry[1].x1)
+    return [entry[2].value for entry in ordered]
+
+
+def consistent_history_column(
+    header: Token,
+    candidates: list[tuple[int, Token, NumberValue]],
+) -> list[float] | None:
+    tolerance = alignment_tolerance(candidates)
+    columns = group_into_columns(candidates, tolerance)
+    best_column: list[tuple[int, Token, NumberValue]] | None = None
+    best_distance: float | None = None
+    for column in columns:
+        column_cx = column[0][1].cx
+        if column_cx < header.x1 - tolerance or column_cx > header.x2 + tolerance:
+            continue
+        below = [entry for entry in column if entry[1].cy > header.cy]
+        if len(below) < HISTORY_MIN_VALUES:
+            continue
+        distance = abs(column_cx - header.cx)
+        if best_distance is None or distance < best_distance:
+            best_column = below
+            best_distance = distance
+    if best_column is None:
+        return None
+    ordered = sorted(best_column, key=lambda entry: entry[1].y1)
+    return [entry[2].value for entry in ordered]
+
+
+def group_into_rows(
+    candidates: list[tuple[int, Token, NumberValue]],
+    tolerance: float,
+) -> list[list[tuple[int, Token, NumberValue]]]:
+    ordered = sorted(candidates, key=lambda entry: entry[1].cy)
+    rows: list[list[tuple[int, Token, NumberValue]]] = []
+    current_row: list[tuple[int, Token, NumberValue]] = []
+    anchor_cy: float | None = None
+    for entry in ordered:
+        token = entry[1]
+        if current_row and anchor_cy is not None and abs(token.cy - anchor_cy) > tolerance:
+            rows.append(current_row)
+            current_row = []
+            anchor_cy = token.cy
+        if anchor_cy is None:
+            anchor_cy = token.cy
+        current_row.append(entry)
+    if current_row:
+        rows.append(current_row)
+    return rows
+
+
+def group_into_columns(
+    candidates: list[tuple[int, Token, NumberValue]],
+    tolerance: float,
+) -> list[list[tuple[int, Token, NumberValue]]]:
+    ordered = sorted(candidates, key=lambda entry: entry[1].cx)
+    columns: list[list[tuple[int, Token, NumberValue]]] = []
+    current_column: list[tuple[int, Token, NumberValue]] = []
+    anchor_cx: float | None = None
+    for entry in ordered:
+        token = entry[1]
+        if current_column and anchor_cx is not None and abs(token.cx - anchor_cx) > tolerance:
+            columns.append(current_column)
+            current_column = []
+            anchor_cx = token.cx
+        if anchor_cx is None:
+            anchor_cx = token.cx
+        current_column.append(entry)
+    if current_column:
+        columns.append(current_column)
+    return columns
+
+
+def alignment_tolerance(candidates: list[tuple[int, Token, NumberValue]]) -> float:
+    if not candidates:
+        return 1.0
+    heights = sorted(entry[1].height for entry in candidates)
+    median_height = heights[len(heights) // 2]
+    return max(median_height * ALIGNMENT_TOLERANCE_FACTOR, 1.0)
+
+
+def average_confidence(confidences: list[float]) -> float:
+    if not confidences:
+        return 0.0
+    return sum(confidences) / len(confidences)
+
+
+def parse_number(raw: str) -> NumberValue | None:
+    text = raw.strip().rstrip(".,;:")
+    if not text or not has_digit(text):
+        return None
+    is_percent = text.endswith("%")
+    if is_percent:
+        text = text[:-1].strip()
+    fixed = text.translate(DIGIT_FIXES)
+    cleaned = NON_NUMERIC_PATTERN.sub("", fixed).strip()
+    if not cleaned:
+        return None
+    clean = cleaned == fixed.strip()
+    normalized = normalize_separators(cleaned)
+    if not normalized:
+        return None
+    has_decimal = "." in normalized
+    try:
+        value = float(normalized)
+    except ValueError:
+        return None
+    if not math.isfinite(value):
+        return None
+    return NumberValue(value=value, is_percent=is_percent, has_decimal=has_decimal, clean=clean)
+
+
+def normalize_separators(text: str) -> str:
+    if COMMA_THOUSANDS_PATTERN.match(text):
+        return text.replace(",", "")
+    if DOT_THOUSANDS_PATTERN.match(text):
+        return text.replace(".", "")
+    if SPACE_THOUSANDS_PATTERN.match(text):
+        return text.replace(" ", "")
+    if COMMA_DECIMAL_PATTERN.match(text):
+        return text.replace(",", ".")
+    return text
+
+
+def normalize_label(raw: str) -> str:
+    lowered = raw.strip().lower()
+    collapsed = re.sub(r"\s+", " ", lowered)
+    return collapsed.strip(" :;.,-_–—")
+
+
+def has_digit(text: str) -> bool:
+    return any(character.isdigit() for character in text)
+
+
+def has_letter(text: str) -> bool:
+    return any(character.isalpha() for character in text)

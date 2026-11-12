@@ -1,0 +1,1 @@
+"""CheatCheck-BGMI backend application package."""

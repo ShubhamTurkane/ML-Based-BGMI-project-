@@ -1,0 +1,723 @@
+import copy
+import io
+import re
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.config import get_settings
+from app.core.ocr import Token
+from app.main import create_app
+from app.ml.model import reset_model_cache
+from app.schemas.analysis import AppError
+
+Extractor = Callable[[Image.Image, Callable[[list[Token]], bool]], list[Token]]
+
+CONFIDENCE = 0.9
+CHAR_WIDTH = 12.0
+TOKEN_HEIGHT = 24.0
+ROW_GAP = 60.0
+LABEL_X = 100.0
+VALUE_X = 360.0
+HISTORY_Y = 700.0
+MEGABYTE = 1024 * 1024
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+JPEG_MAGIC = b"\xff\xd8\xff"
+
+TOP_LEVEL_KEYS = {
+    "analysis_id",
+    "created_at",
+    "scan_time_seconds",
+    "filename",
+    "meta",
+    "stats",
+    "radar",
+    "comparison",
+    "kd_trend",
+    "probabilities",
+    "verdict",
+    "reasons",
+}
+META_KEYS = {
+    "game_mode",
+    "region",
+    "perspective",
+    "model_source",
+    "low_sample",
+    "imputed_fields",
+    "ocr_mean_confidence",
+}
+STATS_KEYS = {"matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage"}
+RADAR_KEYS = ["headshot_rate", "reaction_time", "recoil_control", "kd_spike", "damage_match"]
+COMPARISON_KEYS = ["headshot_rate", "reaction_time", "recoil_control"]
+COMPARISON_ITEM_KEYS = {"key", "label", "value", "unit", "normal", "fill", "estimated"}
+VERDICT_KEYS = {"level", "label", "title", "confidence"}
+REASON_KEYS = {"key", "icon", "text"}
+ICONS = {"crosshair", "bolt", "trend"}
+CHEAT_KEYS = {"aimbot", "recoil_script", "wallhack"}
+
+FORM_FIELDS = {"game_mode": "Squad", "region": "Asia", "perspective": "Classic (TPP)"}
+
+EXAMPLE_ROWS: list[tuple[str, str | None]] = [
+    ("Matches", "284"),
+    ("K/D Ratio", "12.6"),
+    ("Headshot %", "78.4%"),
+    ("Wins", "112"),
+    ("Top 10", "215"),
+    ("Damage", "2573"),
+]
+
+TYPICAL_ROWS: list[tuple[str, str | None]] = [
+    ("Matches", "300"),
+    ("K/D Ratio", "2.0"),
+    ("Headshot %", "25.0%"),
+    ("Wins", "15"),
+    ("Top 10", "75"),
+    ("Damage", "450"),
+]
+
+LOW_SAMPLE_ROWS: list[tuple[str, str | None]] = [
+    ("Matches", "10"),
+    ("K/D Ratio", "12.6"),
+    ("Headshot %", "78.4%"),
+    ("Wins", "4"),
+    ("Top 10", "6"),
+    ("Damage", "2573"),
+]
+
+KD_HISTORY: list[float] = [2.5, 3.1, 3.4, 3.3, 4.0, 5.2, 12.6]
+
+
+def make_token(text: str, x: float, y: float, width: float | None = None) -> Token:
+    span = width if width is not None else max(len(text), 1) * CHAR_WIDTH
+    return Token(
+        text=text,
+        confidence=CONFIDENCE,
+        x1=x,
+        y1=y,
+        x2=x + span,
+        y2=y + TOKEN_HEIGHT,
+    )
+
+
+def stats_tokens(rows: list[tuple[str, str | None]]) -> list[Token]:
+    tokens: list[Token] = []
+    y = 100.0
+    for label, value in rows:
+        if value is None:
+            continue
+        tokens.append(make_token(label, LABEL_X, y))
+        tokens.append(make_token(value, VALUE_X, y))
+        y += ROW_GAP
+    return tokens
+
+
+def history_tokens(values: list[float]) -> list[Token]:
+    tokens = [make_token("Last 7 Days", LABEL_X, HISTORY_Y, width=200.0)]
+    for index, value in enumerate(values):
+        tokens.append(make_token(str(value), LABEL_X + index * 90.0, HISTORY_Y + 50.0, width=50.0))
+    return tokens
+
+
+def without(rows: list[tuple[str, str | None]], label: str) -> list[tuple[str, str | None]]:
+    return [row for row in rows if row[0] != label]
+
+
+def noise_image(width: int = 360, height: int = 240, seed: int = 7) -> Image.Image:
+    generator = np.random.default_rng(seed)
+    pixels = generator.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+    return Image.fromarray(pixels)
+
+
+def solid_image(color: tuple[int, int, int], width: int = 400, height: int = 300) -> Image.Image:
+    return Image.new("RGB", (width, height), color)
+
+
+def encode(image: Image.Image, image_format: str) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format=image_format)
+    return buffer.getvalue()
+
+
+def use_extractor(monkeypatch: pytest.MonkeyPatch, extractor: Extractor) -> None:
+    monkeypatch.setattr("app.core.ocr.extract_tokens_two_pass", extractor)
+    monkeypatch.setattr("app.services.analysis_service.extract_tokens_two_pass", extractor)
+
+
+def use_tokens(monkeypatch: pytest.MonkeyPatch, tokens: list[Token]) -> None:
+    def extractor(
+        image: Image.Image, required_present: Callable[[list[Token]], bool]
+    ) -> list[Token]:
+        return list(tokens)
+
+    use_extractor(monkeypatch, extractor)
+
+
+def post_analyze(
+    client: TestClient,
+    data: bytes,
+    filename: str = "player_stats.png",
+    content_type: str = "image/png",
+    fields: dict[str, str] | None = None,
+) -> httpx.Response:
+    return client.post(
+        "/api/analyze",
+        files={"file": (filename, data, content_type)},
+        data=fields or {},
+    )
+
+
+def error_detail(response: httpx.Response) -> dict[str, Any]:
+    body = response.json()
+    assert set(body) == {"detail"}
+    detail = body["detail"]
+    assert isinstance(detail["code"], str)
+    assert isinstance(detail["message"], str) and detail["message"]
+    return detail
+
+
+def assert_contract_shape(body: dict[str, Any]) -> None:
+    assert set(body) == TOP_LEVEL_KEYS
+    assert re.fullmatch(r"[0-9a-f]{12}", body["analysis_id"])
+    datetime.fromisoformat(body["created_at"].replace("Z", "+00:00"))
+    assert isinstance(body["scan_time_seconds"], (int, float))
+    assert body["scan_time_seconds"] >= 0
+    assert isinstance(body["filename"], str)
+    assert set(body["meta"]) == META_KEYS
+    assert set(body["stats"]) == STATS_KEYS
+
+    assert [item["key"] for item in body["radar"]] == RADAR_KEYS
+    for item in body["radar"]:
+        assert set(item) == {"key", "label", "value"}
+        assert 0 <= item["value"] <= 100
+
+    assert [item["key"] for item in body["comparison"]] == COMPARISON_KEYS
+    for item in body["comparison"]:
+        assert set(item) == COMPARISON_ITEM_KEYS
+        assert item["unit"] in {"%", "ms"}
+        assert 0 <= item["fill"] <= 1
+        assert isinstance(item["estimated"], bool)
+
+    assert set(body["probabilities"]) == CHEAT_KEYS
+    assert all(0 <= score <= 100 for score in body["probabilities"].values())
+
+    assert set(body["verdict"]) == VERDICT_KEYS
+    assert body["verdict"]["level"] in {"cheat", "suspicious", "clean", "insufficient"}
+    assert 0 <= body["verdict"]["confidence"] <= 100
+
+    assert len(body["reasons"]) <= 3
+    for reason in body["reasons"]:
+        assert set(reason) == REASON_KEYS
+        assert reason["icon"] in ICONS
+
+
+def valid_analysis_payload() -> dict[str, Any]:
+    return {
+        "analysis_id": "a1b2c3d4e5f6",
+        "created_at": "2026-11-04T10:00:00Z",
+        "scan_time_seconds": 2.3,
+        "filename": "player_stats.png",
+        "meta": {
+            "game_mode": "Squad",
+            "region": "Asia",
+            "perspective": "Classic (TPP)",
+            "model_source": "heuristic",
+            "low_sample": False,
+            "imputed_fields": [],
+            "ocr_mean_confidence": 0.91,
+        },
+        "stats": {
+            "matches": 284,
+            "kd_ratio": 12.6,
+            "headshot_pct": 78.4,
+            "wins": 112,
+            "top10": 215,
+            "damage": 2573,
+        },
+        "radar": [
+            {"key": "headshot_rate", "label": "Headshot Rate", "value": 78},
+            {"key": "reaction_time", "label": "Reaction Time", "value": 69},
+            {"key": "recoil_control", "label": "Recoil Control", "value": 95},
+            {"key": "kd_spike", "label": "K/D Spike", "value": 84},
+            {"key": "damage_match", "label": "Damage/Match", "value": 86},
+        ],
+        "comparison": [
+            {
+                "key": "headshot_rate",
+                "label": "Headshot Rate",
+                "value": 76.8,
+                "unit": "%",
+                "normal": 25,
+                "fill": 0.768,
+                "estimated": False,
+            },
+            {
+                "key": "reaction_time",
+                "label": "Reaction Time",
+                "value": 94,
+                "unit": "ms",
+                "normal": 210,
+                "fill": 0.313,
+                "estimated": True,
+            },
+            {
+                "key": "recoil_control",
+                "label": "Recoil Control",
+                "value": 95,
+                "unit": "%",
+                "normal": 60,
+                "fill": 0.95,
+                "estimated": True,
+            },
+        ],
+        "kd_trend": [
+            {"day": f"D{index}", "kd": value} for index, value in enumerate(KD_HISTORY, start=1)
+        ],
+        "probabilities": {"aimbot": 84, "recoil_script": 38, "wallhack": 9},
+        "verdict": {
+            "level": "cheat",
+            "label": "AIMBOT",
+            "title": "SUSPECTED CHEAT",
+            "confidence": 84,
+        },
+        "reasons": [
+            {"key": "headshot", "icon": "crosshair", "text": "Headshot rate far above normal."},
+            {"key": "reaction", "icon": "bolt", "text": "Inhuman reaction time."},
+            {"key": "kd_jump", "icon": "trend", "text": "Sudden K/D jump in 2 days."},
+        ],
+    }
+
+
+@pytest.fixture(autouse=True)
+def block_real_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(image: Image.Image, required_present: Callable[[list[Token]], bool]) -> list[Token]:
+        raise AssertionError("The OCR engine must be patched in API tests")
+
+    use_extractor(monkeypatch, refuse)
+
+
+@pytest.fixture
+def make_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Iterator[Callable[..., TestClient]]:
+    def build(**overrides: str | int) -> TestClient:
+        environment: dict[str, str | int] = {
+            "WARMUP_OCR": "false",
+            "RATE_LIMIT_PER_MINUTE": 1000,
+            "MAX_UPLOAD_MB": 8,
+            "MODEL_PATH": str(tmp_path / "missing" / "model.joblib"),
+            "DAMAGE_FIELD_MODE": "average",
+            "CHEAT_THRESHOLD": 70,
+            "SUSPICIOUS_THRESHOLD": 45,
+            "MIN_MATCHES_FOR_CONFIDENCE": 30,
+        }
+        environment.update(overrides)
+        for name, value in environment.items():
+            monkeypatch.setenv(name, str(value))
+        get_settings.cache_clear()
+        reset_model_cache()
+        return TestClient(create_app(), raise_server_exceptions=False)
+
+    yield build
+    get_settings.cache_clear()
+    reset_model_cache()
+
+
+@pytest.fixture
+def client(make_client: Callable[..., TestClient]) -> TestClient:
+    return make_client()
+
+
+def test_health_reports_status(client: TestClient) -> None:
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"status", "ocr_ready", "model_source", "version"}
+    assert body["status"] == "ok"
+    assert isinstance(body["ocr_ready"], bool)
+    assert body["model_source"] == "heuristic"
+    assert body["version"] == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    "filename, content_type, image_format",
+    [
+        pytest.param("player_stats.png", "image/png", "PNG", id="png"),
+        pytest.param("player_stats.jpg", "image/jpeg", "JPEG", id="jpeg"),
+    ],
+)
+def test_example_stats_return_full_contract_response(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    content_type: str,
+    image_format: str,
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS))
+    response = post_analyze(
+        client, encode(noise_image(), image_format), filename, content_type, FORM_FIELDS
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert_contract_shape(body)
+
+    assert body["filename"] == filename
+    assert body["meta"]["game_mode"] == "Squad"
+    assert body["meta"]["region"] == "Asia"
+    assert body["meta"]["perspective"] == "Classic (TPP)"
+    assert body["meta"]["model_source"] == "heuristic"
+    assert body["meta"]["low_sample"] is False
+    assert body["meta"]["imputed_fields"] == []
+    assert body["meta"]["ocr_mean_confidence"] == pytest.approx(CONFIDENCE, abs=0.01)
+    assert body["stats"] == {
+        "matches": 284,
+        "kd_ratio": 12.6,
+        "headshot_pct": 78.4,
+        "wins": 112,
+        "top10": 215,
+        "damage": 2573,
+    }
+    assert body["kd_trend"] is None
+
+    probabilities = body["probabilities"]
+    assert max(probabilities, key=lambda name: probabilities[name]) == "aimbot"
+    assert probabilities["aimbot"] >= 80
+    assert body["verdict"] == {
+        "level": "cheat",
+        "label": "AIMBOT",
+        "title": "SUSPECTED CHEAT",
+        "confidence": probabilities["aimbot"],
+    }
+    assert 1 <= len(body["reasons"]) <= 3
+    assert "Headshot rate far above normal." in [reason["text"] for reason in body["reasons"]]
+
+
+def test_typical_stats_return_clean_verdict(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(TYPICAL_ROWS))
+    response = post_analyze(client, encode(noise_image(), "PNG"), fields=FORM_FIELDS)
+    assert response.status_code == 200
+    body = response.json()
+    assert_contract_shape(body)
+    top = max(body["probabilities"].values())
+    assert top < 45
+    assert body["verdict"] == {
+        "level": "clean",
+        "label": "NONE",
+        "title": "NO CHEAT DETECTED",
+        "confidence": 100 - top,
+    }
+    assert [reason["text"] for reason in body["reasons"]] == ["Stats are within normal ranges."]
+
+
+def test_defaults_apply_when_options_are_omitted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 200
+    meta = response.json()["meta"]
+    assert meta["game_mode"] == "Squad"
+    assert meta["region"] == "Asia"
+    assert meta["perspective"] == "Classic (TPP)"
+
+
+@pytest.mark.parametrize(
+    "field, value, expected",
+    [
+        pytest.param("game_mode", "solo", "Solo", id="solo"),
+        pytest.param("game_mode", "DUO", "Duo", id="duo"),
+        pytest.param("region", "north america", "North America", id="north-america"),
+        pytest.param("region", "Middle East", "Middle East", id="middle-east"),
+        pytest.param("perspective", "fpp", "Classic (FPP)", id="fpp"),
+    ],
+)
+def test_option_values_are_normalised(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
+    expected: str,
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS))
+    response = post_analyze(client, encode(noise_image(), "PNG"), fields={field: value})
+    assert response.status_code == 200
+    assert response.json()["meta"][field] == expected
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        pytest.param("game_mode", "Battle Royale", id="game-mode"),
+        pytest.param("region", "Mars", id="region"),
+        pytest.param("perspective", "Third Person Deluxe", id="perspective"),
+    ],
+)
+def test_unknown_option_is_rejected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str, value: str
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS))
+    response = post_analyze(client, encode(noise_image(), "PNG"), fields={field: value})
+    assert response.status_code == 422
+    assert error_detail(response)["code"] == "invalid_request"
+
+
+def test_missing_file_is_rejected(client: TestClient) -> None:
+    response = client.post("/api/analyze", data={"game_mode": "Squad"})
+    assert response.status_code == 422
+    assert error_detail(response)["code"] == "invalid_request"
+
+
+@pytest.mark.parametrize(
+    "filename, content_type, data",
+    [
+        pytest.param("notes.txt", "text/plain", b"just some plain text", id="text"),
+        pytest.param("anim.gif", "image/gif", encode(noise_image(), "GIF"), id="gif"),
+        pytest.param("doc.pdf", "application/pdf", b"%PDF-1.4\n%%EOF\n", id="pdf"),
+        pytest.param("disguised.png", "image/png", b"text pretending to be an image", id="disguised"),
+    ],
+)
+def test_unsupported_file_type_is_rejected(
+    client: TestClient, filename: str, content_type: str, data: bytes
+) -> None:
+    response = post_analyze(client, data, filename, content_type)
+    assert response.status_code == 415
+    assert error_detail(response)["code"] == "invalid_file_type"
+
+
+def test_oversized_upload_is_rejected(make_client: Callable[..., TestClient]) -> None:
+    client = make_client(MAX_UPLOAD_MB=1)
+    data = PNG_MAGIC + bytes(2 * MEGABYTE)
+    response = post_analyze(client, data, "huge.png", "image/png")
+    assert response.status_code == 413
+    assert error_detail(response)["code"] == "file_too_large"
+
+
+@pytest.mark.parametrize(
+    "filename, content_type, data",
+    [
+        pytest.param("broken.png", "image/png", PNG_MAGIC + b"not really png data" * 40, id="png"),
+        pytest.param("broken.jpg", "image/jpeg", JPEG_MAGIC + b"not really jpeg data" * 40, id="jpeg"),
+        pytest.param(
+            "truncated.png",
+            "image/png",
+            encode(noise_image(), "PNG")[:200],
+            id="truncated-png",
+        ),
+    ],
+)
+def test_corrupt_image_is_rejected(
+    client: TestClient, filename: str, content_type: str, data: bytes
+) -> None:
+    response = post_analyze(client, data, filename, content_type)
+    assert response.status_code == 400
+    assert error_detail(response)["code"] == "invalid_image"
+
+
+def test_undersized_image_is_rejected(client: TestClient) -> None:
+    response = post_analyze(client, encode(noise_image(120, 80), "PNG"))
+    assert response.status_code == 400
+    assert error_detail(response)["code"] == "invalid_image"
+
+
+@pytest.mark.parametrize(
+    "color, image_format, filename, content_type",
+    [
+        pytest.param((0, 0, 0), "PNG", "black.png", "image/png", id="black-png"),
+        pytest.param((128, 128, 128), "PNG", "gray.png", "image/png", id="gray-png"),
+        pytest.param((255, 255, 255), "JPEG", "white.jpg", "image/jpeg", id="white-jpeg"),
+    ],
+)
+def test_solid_colour_image_is_rejected_as_blank(
+    client: TestClient,
+    color: tuple[int, int, int],
+    image_format: str,
+    filename: str,
+    content_type: str,
+) -> None:
+    response = post_analyze(client, encode(solid_image(color), image_format), filename, content_type)
+    assert response.status_code == 400
+    assert error_detail(response)["code"] == "blank_image"
+
+
+def test_missing_headshot_reports_insufficient_stats(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(without(EXAMPLE_ROWS, "Headshot %")))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 422
+    detail = error_detail(response)
+    assert detail["code"] == "insufficient_stats"
+    assert "headshot_pct" in detail["missing_fields"]
+
+
+def test_missing_kd_reports_insufficient_stats(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(without(EXAMPLE_ROWS, "K/D Ratio")))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 422
+    detail = error_detail(response)
+    assert detail["code"] == "insufficient_stats"
+    assert "kd_ratio" in detail["missing_fields"]
+
+
+def test_no_readable_text_reports_every_missing_field(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, [])
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 422
+    detail = error_detail(response)
+    assert detail["code"] == "insufficient_stats"
+    assert len(detail["missing_fields"]) == 3
+
+
+def test_optional_stats_missing_are_imputed_and_reported(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = EXAMPLE_ROWS[:3]
+    use_tokens(monkeypatch, stats_tokens(rows))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 200
+    body = response.json()
+    assert_contract_shape(body)
+    assert body["stats"]["wins"] is None
+    assert body["stats"]["top10"] is None
+    assert body["stats"]["damage"] is None
+    assert len(body["meta"]["imputed_fields"]) == 3
+
+
+def test_low_sample_returns_need_more_data(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tokens(monkeypatch, stats_tokens(LOW_SAMPLE_ROWS))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 200
+    body = response.json()
+    assert_contract_shape(body)
+    assert body["meta"]["low_sample"] is True
+    assert body["verdict"]["level"] == "insufficient"
+    assert body["verdict"]["title"] == "NEED MORE DATA"
+    assert body["verdict"]["label"] == "NONE"
+    assert body["verdict"]["confidence"] == 0
+    assert all(score == 0 for score in body["probabilities"].values())
+    assert body["reasons"] and body["reasons"][0]["key"] == "low_sample"
+
+
+def test_seven_day_history_becomes_kd_trend(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS) + history_tokens(KD_HISTORY))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 200
+    body = response.json()
+    assert_contract_shape(body)
+    assert [point["day"] for point in body["kd_trend"]] == [f"D{index}" for index in range(1, 8)]
+    assert [point["kd"] for point in body["kd_trend"]] == pytest.approx(KD_HISTORY)
+    assert "Sudden K/D jump in 2 days." in [reason["text"] for reason in body["reasons"]]
+
+
+def test_ocr_failure_uses_error_contract(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(image: Image.Image, required_present: Callable[[list[Token]], bool]) -> list[Token]:
+        raise AppError(code="ocr_failed", message="The text could not be read.", status_code=422)
+
+    use_extractor(monkeypatch, failing)
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 422
+    assert error_detail(response)["code"] == "ocr_failed"
+
+
+def test_unexpected_failure_never_leaks_internals(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def exploding(image: Image.Image, required_present: Callable[[list[Token]], bool]) -> list[Token]:
+        raise RuntimeError("secret internal detail")
+
+    use_extractor(monkeypatch, exploding)
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 500
+    assert error_detail(response)["code"] == "internal_error"
+    assert "secret internal detail" not in response.text
+
+
+def test_report_for_analysis_response_returns_pdf(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS) + history_tokens(KD_HISTORY))
+    analysis = post_analyze(client, encode(noise_image(), "PNG"), fields=FORM_FIELDS)
+    assert analysis.status_code == 200
+    payload = analysis.json()
+    response = client.post("/api/report", json=payload)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="cheatcheck-report-{payload["analysis_id"]}.pdf"'
+    )
+    assert response.content.startswith(b"%PDF")
+    assert response.content.rstrip().endswith(b"%%EOF")
+
+
+def test_report_for_contract_payload_returns_pdf(client: TestClient) -> None:
+    payload = valid_analysis_payload()
+    response = client.post("/api/report", json=payload)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="cheatcheck-report-a1b2c3d4e5f6.pdf"'
+    )
+    assert response.content.startswith(b"%PDF")
+
+
+def test_report_handles_sparse_payload_and_hostile_filename(client: TestClient) -> None:
+    payload = copy.deepcopy(valid_analysis_payload())
+    payload["filename"] = '<b>&"quoted"</b>' + "x" * 150 + ".png"
+    payload["stats"].update({"wins": None, "top10": None, "damage": None})
+    payload["kd_trend"] = None
+    payload["reasons"] = []
+    payload["verdict"] = {
+        "level": "clean",
+        "label": "NONE",
+        "title": "NO CHEAT DETECTED",
+        "confidence": 96,
+    }
+    payload["probabilities"] = {"aimbot": 4, "recoil_script": 4, "wallhack": 1}
+    payload["meta"]["imputed_fields"] = ["wins", "top10", "damage"]
+    payload["meta"]["low_sample"] = True
+    response = client.post("/api/report", json=payload)
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF")
+
+
+def test_report_rejects_invalid_body(client: TestClient) -> None:
+    response = client.post("/api/report", json={"unexpected": True})
+    assert response.status_code == 422
+    assert error_detail(response)["code"] == "invalid_request"
+
+
+def test_rate_limit_returns_429_after_limit(make_client: Callable[..., TestClient]) -> None:
+    limit = 3
+    client = make_client(RATE_LIMIT_PER_MINUTE=limit)
+    headers = {"X-Forwarded-For": "203.0.113.50"}
+    responses = [client.post("/api/analyze", headers=headers) for _ in range(limit + 2)]
+    codes = [response.status_code for response in responses]
+
+    assert 429 not in codes[:limit]
+    assert codes[limit] == 429
+    assert codes[limit + 1] == 429
+
+    blocked = responses[limit]
+    assert error_detail(blocked)["code"] == "rate_limited"
+    assert int(blocked.headers["retry-after"]) >= 1
+
+    assert client.get("/api/health", headers=headers).status_code == 200
+    other = client.post("/api/analyze", headers={"X-Forwarded-For": "203.0.113.51"})
+    assert other.status_code != 429

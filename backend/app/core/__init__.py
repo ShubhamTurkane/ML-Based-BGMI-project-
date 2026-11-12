@@ -1,0 +1,1 @@
+"""Core package: OCR, parsing, validation and feature building."""
