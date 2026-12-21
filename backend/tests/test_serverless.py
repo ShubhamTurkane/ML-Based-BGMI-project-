@@ -13,6 +13,15 @@ from app.main import create_app
 from app.ml.model import reset_model_cache
 
 
+def test_split_top10_label_is_joined_in_reading_order():
+    top = ocr.Token("Top", 0.97, 67, 330, 140, 375)
+    ten = ocr.Token("10", 0.98, 139, 335, 180, 373)
+    value = ocr.Token("72", 0.88, 515, 335, 560, 373)
+    ordered = ocr.sort_reading_order([ten, value, top])
+    assert [t.text for t in ocr.join_top10_labels(ordered)] == ["Top 10", "72"]
+    assert ocr.join_top10_labels([top, ocr.Token("10", 0.9, 515, 335, 560, 373)])[0] == top
+
+
 def test_serverless_scan_and_pdf(monkeypatch):
     monkeypatch.setenv("OCR_ENGINE", "tesseract")
     monkeypatch.setenv("WARMUP_OCR", "false")

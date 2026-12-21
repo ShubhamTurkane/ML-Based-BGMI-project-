@@ -13,7 +13,7 @@ MIN_TOKEN_CONFIDENCE = 0.3
 MERGE_IOU_THRESHOLD = 0.6
 ROW_TOLERANCE_FACTOR = 0.6
 PREPROCESS_SCALE = 1.5
-READTEXT_THREAD_NAME = "easyocr-readtext"
+READTEXT_THREAD_NAME = "ocr-readtext"
 OCR_FAILED_MESSAGE = "Text recognition failed on the uploaded screenshot."
 
 
@@ -131,7 +131,25 @@ def extract_tokens(image: Image.Image) -> list[Token]:
     except Exception as exc:
         raise AppError(code="ocr_failed", message=OCR_FAILED_MESSAGE, status_code=422) from exc
     tokens = build_tokens(raw_results, factor)
-    return sort_reading_order(tokens)
+    return join_top10_labels(sort_reading_order(tokens))
+
+
+def join_top10_labels(tokens: list[Token]) -> list[Token]:
+    """Keep the 10 in a split 'Top 10' label out of the parser's numeric candidates."""
+    joined: list[Token] = []
+    for token in tokens:
+        if joined and joined[-1].text.casefold() == "top" and token.text.casefold() in {"10", "10s"}:
+            previous = joined[-1]
+            height = max(previous.height, token.height)
+            gap = token.x1 - previous.x2
+            if abs(previous.cy - token.cy) <= height * 0.5 and -height * 0.5 <= gap < height * 2:
+                joined[-1] = Token(
+                    "Top 10", min(previous.confidence, token.confidence),
+                    previous.x1, min(previous.y1, token.y1), token.x2, max(previous.y2, token.y2),
+                )
+                continue
+        joined.append(token)
+    return joined
 
 
 def extract_tokens_two_pass(
