@@ -2,7 +2,7 @@
 
 CheatCheck-BGMI is a web app that looks at a screenshot of a BGMI player's stats and gives an **indicative** fair-play analysis.
 
-You upload a stats screenshot. The backend reads the numbers from the picture (OCR), turns them into features, scores three cheat types (aimbot, recoil script, wallhack) with a scikit-learn model, explains the score with SHAP, and returns a verdict. The frontend shows the result in a dark, yellow-accented gaming UI with two pages: **Home** and **Check Player**. You can also download the result as a PDF report.
+You upload a stats screenshot. The backend reads the numbers from the picture (OCR), turns them into features, scores three cheat types (aimbot, recoil script, wallhack) with a scikit-learn model, explains the score with SHAP or a rule-based ranking, and returns a verdict. The frontend shows the result in a dark, yellow-accented gaming UI with two pages: **Home** and **Check Player**. You can also download the result as a PDF report.
 
 > **Indicative, not proof.** A score is a pattern match on a handful of numbers. It can be wrong. Never accuse or ban anyone based on this tool alone.
 
@@ -25,13 +25,13 @@ Add your own screenshots to `docs/ui-reference/` using these names and they will
 ## How it works
 
 ```
-Screenshot (PNG/JPEG)
+Raster screenshot (first frame or page)
    |
    v
 Validate file (type, size, dimensions, not blank)        core/validators.py
    |
    v
-OCR with EasyOCR (CPU), two passes if needed              core/ocr.py
+OCR with EasyOCR or Tesseract, up to two passes              core/ocr.py
    |
    v
 Parse stats from the text (matches, K/D, headshot %,      core/parser.py
@@ -158,7 +158,7 @@ CheatCheck-BGMI/
 
 ### Requirements
 
-- **Python 3.11.** This is the version Render uses and the version the project was checked with. Do not use Python 3.13: the pinned PyTorch (2.2.x) and NumPy (1.26.x) publish no wheels for it, so `pip install -r requirements.txt` fails. Python 3.12 is untested.
+- **Python 3.11.** This is the version Render uses and the version the project was checked with. Do not use Python 3.13: the pinned PyTorch (2.2.x) and NumPy (1.26.x) publish no wheels for it, so `pip install -r requirements.txt` fails. Vercel uses a separate Python 3.12 inference package.
 - Node.js 18 or newer.
 
 ### Backend
@@ -187,18 +187,18 @@ uvicorn app.main:app --reload --port 8000
 
 The first install is large because of PyTorch (CPU build) and EasyOCR. The first time OCR runs, EasyOCR downloads its language models (about 100 MB) into `~/.EasyOCR`.
 
-Check that it is alive: open `http://localhost:8000/api/health`. Before you train a model it returns:
+Open `http://localhost:8000/api/health` to check the server. With the bundled classifier you should see a response like this.
 
 ```json
-{"status":"ok","ocr_ready":false,"model_source":"heuristic","version":"1.0.0"}
+{"status":"ok","ocr_ready":false,"model_source":"trained","version":"1.0.0"}
 ```
 
 `ocr_ready` turns `true` once the OCR models have loaded.
 
-Run the tests. They need no network and no OCR model download, because OCR is replaced by test doubles:
+Run the tests from `backend/`. The integration test uses the bundled English OCR data.
 
 ```bash
-python -m pytest app/tests -q
+python -m pytest tests -q
 ```
 
 ### Frontend
@@ -210,15 +210,7 @@ cp .env.example .env
 npm run dev
 ```
 
-Open `http://localhost:5173`. `frontend/.env` only needs one line:
-
-```
-VITE_API_BASE_URL=http://localhost:8000
-```
-
-If `VITE_API_BASE_URL` is not set, the frontend falls back to `http://localhost:8000`.
-
-The app uses `HashRouter`, so URLs look like `/#/check`. That means no rewrite rules are needed on any static host.
+Open `http://localhost:5173`. Run `npm test` for upload and routing checks. Leave `VITE_API_BASE_URL` empty to use same-origin `/api` paths. Vite proxies them to `http://127.0.0.1:8000` during development and preview. Production builds ignore a local loopback URL left in `.env`. A separate deployment can specify an HTTPS API origin.
 
 ### Optional images
 
@@ -244,17 +236,19 @@ Base URL locally: `http://localhost:8000`.
 | Field | Meaning |
 | --- | --- |
 | `status` | Always `"ok"` when the server is up |
-| `ocr_ready` | `true` once the EasyOCR models are loaded in memory |
+| `ocr_ready` | `true` once the configured OCR reader has initialized on this instance |
 | `model_source` | `"trained"` if a trained model artifact was loaded, otherwise `"heuristic"` |
 | `version` | App version |
 
 ### `POST /api/analyze`
 
+The server identifies raster images from their contents. Supported formats include PNG, JPEG/JFIF, WebP, GIF, BMP, TIFF, HEIC/HEIF, AVIF, JPEG 2000, TGA, QOI and PPM. The first frame or page is oriented and converted to RGB, with transparency composited onto white. The server rejects empty, unreadable or uniform images and skips document renderers such as EPS, SVG and PDF. Some formats can be analyzed even when the browser cannot preview them.
+
 `multipart/form-data` with these fields:
 
 | Field | Required | Allowed values | Default |
 | --- | --- | --- | --- |
-| `file` | yes | PNG or JPEG, up to `MAX_UPLOAD_MB` (8 MB), between 300x200 and 8000x8000 px | - |
+| `file` | yes | Decodable raster image, up to `MAX_UPLOAD_MB` (8 MB), between 300x200 and 8000x8000 px | - |
 | `game_mode` | no | `Solo`, `Duo`, `Squad` | `Squad` |
 | `region` | no | `Asia`, `Europe`, `North America`, `South America`, `Middle East` | `Asia` |
 | `perspective` | no | `Classic (TPP)`, `Classic (FPP)` | `Classic (TPP)` |
@@ -300,7 +294,7 @@ Response (`AnalysisResponse`):
 | `scan_time_seconds` | Total server time for the request |
 | `filename` | Cleaned name of the uploaded file |
 | `meta.model_source` | `"trained"` or `"heuristic"` |
-| `meta.low_sample` | `true` when the player has fewer than `MIN_MATCHES_FOR_CONFIDENCE` matches (scores are multiplied by 0.7 to avoid false alarms) |
+| `meta.low_sample` | `true` when the player has fewer than `MIN_MATCHES_FOR_CONFIDENCE` matches (no verdict is issued) |
 | `meta.imputed_fields` | Optional stats that were not found and were filled with typical values (any of `wins`, `top10`, `damage`) |
 | `meta.ocr_mean_confidence` | Average OCR confidence, 0 to 1 |
 | `stats` | Numbers read from the screenshot. `wins`, `top10`, `damage` can be `null` |
@@ -319,7 +313,7 @@ Response (`AnalysisResponse`):
 | 45 to 69 | `suspicious` | `SUSPICIOUS ACTIVITY` | same as above | the top probability |
 | below 45 | `clean` | `NO CHEAT DETECTED` | `NONE` | 100 minus the top probability |
 
-The two thresholds can be changed with `CHEAT_THRESHOLD` and `SUSPICIOUS_THRESHOLD`.
+The two thresholds can be changed with `CHEAT_THRESHOLD` and `SUSPICIOUS_THRESHOLD`. The percentages are model scores. They have no calibration against real-player outcomes. Below the minimum match count or in the [documented training gap](docs/DATASET.md), `level` is `insufficient`, `title` is `NEED MORE DATA`, and the zero scores stand for a withheld result. Check `reasons` for details.
 
 ### `POST /api/report`
 
@@ -346,7 +340,7 @@ Every error has the same shape:
 
 | Code | HTTP | When it happens |
 | --- | --- | --- |
-| `invalid_file_type` | 415 | Not a PNG or JPEG, or the content does not match the file extension |
+| `invalid_file_type` | 415 | No supported raster decoder recognizes the file content |
 | `file_too_large` | 413 | File is bigger than `MAX_UPLOAD_MB` |
 | `invalid_image` | 400 | Empty file, unreadable image, or dimensions outside 300x200 to 8000x8000 |
 | `blank_image` | 400 | The image is blank or one flat colour |
@@ -363,9 +357,10 @@ All of these are optional. Copy `backend/.env.example` to `backend/.env` and cha
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `APP_ENV` | `development` | `development` or `production` |
-| `CORS_ORIGINS` | `http://localhost:5173,https://cheat-check-bgmi.vercel.app` | Comma-separated list of websites allowed to call the API |
+| `CORS_ORIGINS` | See `backend/.env.example` | Comma-separated list of websites allowed to call the API |
 | `CORS_ORIGIN_REGEX` | matches `https://cheat-check-bgmi-*.vercel.app` | Extra pattern for Vercel preview URLs. Set it to empty to turn it off |
 | `MAX_UPLOAD_MB` | `8` | Upload size limit |
+| `OCR_ENGINE` | `easyocr` locally, `tesseract` on Vercel | Tesseract uses bundled English data |
 | `OCR_LANGS` | `en` | EasyOCR languages, comma-separated |
 | `OCR_GPU` | `false` | Keep `false` on Render |
 | `OCR_MAX_SIDE` | `1600` | Images with a longer side are shrunk to this before OCR. Lower it to save memory and time |
@@ -377,7 +372,7 @@ All of these are optional. Copy `backend/.env.example` to `backend/.env` and cha
 | `CHEAT_THRESHOLD` | `70` | Verdict `cheat` starts here. Must be higher than `SUSPICIOUS_THRESHOLD` |
 | `SUSPICIOUS_THRESHOLD` | `45` | Verdict `suspicious` starts here |
 | `DAMAGE_FIELD_MODE` | `average` | `average` if the screenshot shows damage per match, `total` if it shows lifetime damage |
-| `MIN_MATCHES_FOR_CONFIDENCE` | `30` | Below this many matches, scores are lowered |
+| `MIN_MATCHES_FOR_CONFIDENCE` | `20` | The trainer filters smaller samples and the API withholds the verdict |
 
 ## The heuristic fallback and how training replaces it
 
@@ -393,7 +388,7 @@ The same input always gives the same output (it is deterministic). The response 
 
 ### After training
 
-When a trained model exists, the backend loads it automatically and the response says `"model_source": "trained"`. The explanation then comes from SHAP, which measures how much each stat pushed the score up. If SHAP ever fails, the app falls back to ranking the stats by how far they are from normal, so the page still works.
+When a trained model exists, the backend loads it automatically and the response says `"model_source": "trained"`. Where installed, SHAP estimates how much each stat affected the score. The lightweight Vercel package uses rule-based explanations for the same classifier.
 
 The backend loads the model once, the first time it is needed. **Restart the server after training** so it picks up the new files.
 
@@ -401,11 +396,11 @@ The model is safe to swap in: if the saved file cannot be loaded, or it was trai
 
 ### Training data schema
 
-You build the dataset yourself. This repo ships no data. Save it as `backend/app/data/processed/train.csv`.
+The bundled model was trained on 3,000 simulated profiles. Use the [dataset guide](docs/DATASET.md) to generate the CSV or merge independently labelled records.
 
 | Column | Required | Type | Notes |
 | --- | --- | --- | --- |
-| `matches` | yes | integer | Between 1 and 200000 |
+| `matches` | yes | integer | Integer from `MIN_MATCHES_FOR_CONFIDENCE` through 200000 |
 | `kd_ratio` | yes | number | Between 0 and 100 |
 | `headshot_pct` | yes | number | Between 0 and 100 |
 | `wins` | no | integer | Not more than `matches` |
@@ -418,7 +413,7 @@ You build the dataset yourself. This repo ships no data. Save it as `backend/app
 Rules the trainer enforces:
 
 - Column names are case-insensitive. Labels can also be written `true/false` or `yes/no`.
-- At least 100 usable rows.
+- At least 100 usable rows. Repeated player IDs, identical stat rows and wins greater than top-10 finishes must be resolved before training.
 - Every label needs at least 2 examples of each class (0 and 1).
 - Rows with a core stat outside its range are dropped. Optional values that are impossible are cleared and treated as missing.
 - Use the same `DAMAGE_FIELD_MODE` for training and for serving.
@@ -453,12 +448,20 @@ If the CSV is missing, the command stops with a clear message and exit code 2.
 - **The 7-day K/D trend only appears when the screenshot contains it.** If seven daily values are not found, `kd_trend` is `null` and the chart says "No 7-day data in this screenshot." The app never makes up a trend.
 - **OCR accuracy depends on screenshot quality.** Blurry, cropped, compressed, very dark or heavily themed screenshots can be misread. A wrong digit changes the result.
 - **The heuristic is a rule of thumb, not a trained detector.** Until you train a model on real labelled data, the percentages only measure how unusual the numbers look.
-- **High stats are not cheating.** Skilled players, small samples and stat-padding all exist. Players with few matches are scored lower on purpose.
+- **High stats are not cheating.** Skilled players, small samples and stat-padding all exist. The app withholds a verdict for players below the configured minimum.
 - **Results are not proof.** Do not use them to accuse, report or punish anyone.
 
 ## Deployment
 
-### Backend on Render
+### Vercel frontend and API
+
+Use `frontend` as the Vercel project root and the Vite preset. Keep access to files outside the project root enabled. Leave `VITE_API_BASE_URL` unset. The Vite build runs `npm run build` and outputs `dist`. The Python function in `frontend/api/[route].py` serves `/api/health`, `/api/analyze` and `/api/report`. The uv path dependency in `frontend/pyproject.toml` packages `../backend` with the trained forest and the [English Tesseract weights](https://github.com/tesseract-ocr/tessdata_fast/blob/main/eng.traineddata) under the [Apache 2.0 license](backend/app/core/tessdata/LICENSE).
+
+Check [production health](https://ml-based-bgmi-project.vercel.app/api/health) after a deployment. Expect `status=ok` and `model_source=trained`. OCR readiness may be false while the instance starts. Verify a stats image and PDF through [Check Player](https://ml-based-bgmi-project.vercel.app/#/check).
+
+The app accepts images up to 8 MiB. For the [default Vercel request limit](https://vercel.com/docs/functions/limitations#request-body-size), the browser tries to resize and JPEG-encode images over 4 MiB before upload. An oversized file that the browser cannot decode or shrink may still return 413. Export that screenshot under 4 MiB or use a dedicated API.
+
+### Optional standalone backend on Render
 
 `render.yaml` in the repo root already describes the service. You can use it as a Blueprint, or create a Web Service by hand with the same values.
 
@@ -469,7 +472,7 @@ If the CSV is missing, the command stops with a clear message and exit code 2.
 | Build command | `pip install -r requirements.txt` |
 | Start command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
 | Health check path | `/api/health` |
-| Plan | `standard` |
+| Plan | The blueprint uses `free`. Check available memory before choosing an OCR engine. |
 
 **Memory.** PyTorch and EasyOCR together need well over 1 GB of RAM once the models are loaded, plus extra while a screenshot is being read. The 512 MB plans will run out of memory. Use the `standard` plan (2 GB) or bigger. Keep `OCR_CONCURRENCY=1` so two screenshots are not processed at the same time, and lower `OCR_MAX_SIDE` if memory is still tight.
 
@@ -481,7 +484,7 @@ If the CSV is missing, the command stops with a clear message and exit code 2.
 | --- | --- |
 | `PYTHON_VERSION` | `3.11.9` (any 3.11.x works) |
 | `APP_ENV` | `production` |
-| `CORS_ORIGINS` | Your Vercel URL, for example `https://your-app.vercel.app`. `render.yaml` marks it `sync: false`, so Render asks you for it in the dashboard |
+| `CORS_ORIGINS` | The exact frontend origin, e.g. `https://ml-based-bgmi-project.vercel.app` |
 | `OCR_CONCURRENCY` | `1` |
 | `WARMUP_OCR` | `true` |
 | `MAX_UPLOAD_MB` | `8` |
@@ -489,21 +492,7 @@ If the CSV is missing, the command stops with a clear message and exit code 2.
 
 The other variables from the table above are optional.
 
-**Deploying a trained model.** `backend/app/ml/artifacts/*` is listed in `.gitignore`, so a trained model is not uploaded by default and Render will serve the heuristic. To deploy a trained model, remove the two `backend/app/ml/artifacts` lines from `.gitignore`, commit `model.joblib` and `metadata.json`, and redeploy. Afterwards `/api/health` should show `"model_source": "trained"`.
-
-### Frontend on Vercel
-
-| Setting | Value |
-| --- | --- |
-| Root directory | `frontend` |
-| Framework preset | Vite |
-| Build command | `npm run build` |
-| Output directory | `dist` |
-| Environment variable | `VITE_API_BASE_URL` = your Render URL, for example `https://cheatcheck-bgmi-api.onrender.com` (no trailing slash) |
-
-Vite bakes `VITE_API_BASE_URL` into the build, so **redeploy after changing it**. Because the app uses `HashRouter`, no rewrite rules are needed.
-
-After the first Vercel deploy, copy the final URL into `CORS_ORIGINS` on Render. Vercel preview URLs of the form `https://cheat-check-bgmi-*.vercel.app` are allowed by the default `CORS_ORIGIN_REGEX`. If you named your Vercel project differently, change that regex or list your URLs in `CORS_ORIGINS`.
+The repository tracks both model files under `backend/app/ml/artifacts/`. To use a separate backend, set `VITE_API_BASE_URL` to its HTTPS origin, update `CORS_ORIGINS` there, then redeploy the frontend. Check the separate API's `/api/health` before uploading.
 
 ## Troubleshooting
 
@@ -511,7 +500,7 @@ After the first Vercel deploy, copy the final URL into `CORS_ORIGINS` on Render.
 | --- | --- | --- |
 | OCR returns nothing, or you get `insufficient_stats` / `ocr_failed` | The screenshot is blurry, cropped, too small or too dark, or it is not the stats screen | Use a sharp, uncropped screenshot of the full stats screen. Check the `missing_fields` list in the error to see what was not found. The first run also needs the model download to finish: watch `ocr_ready` on `/api/health` |
 | `blank_image` error | The file is a flat colour or almost no detail (for example a black screenshot or a failed capture) | Take the screenshot again and open it first to check it really shows the stats |
-| `invalid_file_type` for a real screenshot | The file is not PNG or JPEG (for example WebP or HEIC), or it was renamed | Convert it to PNG or JPG |
+| `invalid_file_type` for a real screenshot | The decoder cannot identify this format | Export a standard raster image such as PNG or WebP |
 | CORS error in the browser console | The frontend URL is not in `CORS_ORIGINS`, or `VITE_API_BASE_URL` points to the wrong place | Add the exact frontend URL (with `https://`, no trailing slash) to `CORS_ORIGINS` on the backend and restart. Check `VITE_API_BASE_URL` and redeploy the frontend |
 | Out-of-memory crash or restarts on Render | The plan has too little RAM for PyTorch plus EasyOCR | Use the `standard` plan or bigger, keep `OCR_CONCURRENCY=1`, lower `OCR_MAX_SIDE` (for example 1200) |
 | First analyze takes very long or times out | EasyOCR is still downloading its models | Keep `WARMUP_OCR=true`, wait until `/api/health` shows `ocr_ready: true`, then try again |

@@ -526,6 +526,12 @@ def test_transparent_pixels_cannot_supply_stats(client: TestClient) -> None:
     assert error_detail(response)["code"] == "blank_image"
 
 
+def test_high_contrast_two_color_gif_is_not_blank(client, monkeypatch):
+    use_tokens(monkeypatch, stats_tokens(EXAMPLE_ROWS))
+    data = encode(noise_image().convert("1"), "GIF")
+    assert post_analyze(client, data, "mono.gif", "image/gif").status_code == 200
+
+
 def test_oversized_dimensions_rejected_before_pixel_load(client: TestClient) -> None:
     response = post_analyze(client, encode(solid_image((0, 0, 0), 8001, 200), "PNG"))
     assert error_detail(response)["code"] == "invalid_image"

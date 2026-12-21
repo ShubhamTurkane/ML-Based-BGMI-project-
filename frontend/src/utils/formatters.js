@@ -170,7 +170,7 @@ export function buildShareText(result) {
       ? verdict.title
       : `${verdict.title}: ${verdict.label}`;
   const confidence = Number.isFinite(Number(verdict.confidence))
-    ? `${Math.round(Number(verdict.confidence))}% confidence`
+    ? `model score ${Math.round(Number(verdict.confidence))}%`
     : "";
   lines.push(headline + (confidence ? ` (${confidence})` : ""));
 

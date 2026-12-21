@@ -344,7 +344,7 @@ def _verdict_block(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]
             Paragraph(_safe(verdict.label), styles["verdict_label"]),
         ]
         right = [
-            Paragraph("CONFIDENCE", styles["verdict_caption"]),
+            Paragraph("MODEL SCORE", styles["verdict_caption"]),
             Paragraph(_with_suffix(_fmt_number(verdict.confidence, 0), "%"), styles["verdict_confidence"]),
         ]
     table = Table([[left, right]], colWidths=[CONTENT_WIDTH * 0.62, CONTENT_WIDTH * 0.38])

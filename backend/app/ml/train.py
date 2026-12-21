@@ -276,6 +276,25 @@ def evaluate(truth: np.ndarray, scores: np.ndarray) -> dict[str, dict[str, Any]]
     return metrics
 
 
+def screening_metrics(truth: np.ndarray, scores: np.ndarray) -> dict[str, dict[str, Any]]:
+    """Count player-level false alarms at the same rounded thresholds as the API."""
+    settings = get_settings()
+    clean = ~truth.astype(bool).any(axis=1)
+    top = np.floor(np.round(scores * 100, 2).max(axis=1) + 0.5)
+    result = {}
+    for level, threshold in (("suspicious_or_higher", settings.suspicious_threshold),
+                             ("cheat", settings.cheat_threshold)):
+        flagged = top >= threshold
+        result[level] = {
+            "threshold": threshold,
+            "clean_players": int(clean.sum()),
+            "false_positives": int(flagged[clean].sum()),
+            "false_positive_rate": float(flagged[clean].mean()) if clean.any() else None,
+            "recall": float(flagged[~clean].mean()) if (~clean).any() else None,
+        }
+    return result
+
+
 def aggregate(folds: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
     summary: dict[str, dict[str, Any]] = {}
     for label in CHEAT_TYPES:
@@ -436,7 +455,12 @@ def run(args: argparse.Namespace) -> int:
     ensure_trainable(y_train)
 
     holdout_model = build_pipeline(args.n_estimators, args.seed).fit(x_train, y_train)
-    holdout = evaluate(y_test, positive_probabilities(holdout_model, x_test))
+    scores = positive_probabilities(holdout_model, x_test)
+    holdout = evaluate(y_test, scores)
+    screening = screening_metrics(y_test, scores)
+    for level, metrics in screening.items():
+        print(f"{level} at {metrics['threshold']}%: {metrics['false_positives']} false alerts "
+              f"among {metrics['clean_players']} clean holdout players")
     cv_summary, cv_used = cross_validate(
         build_pipeline(args.n_estimators, args.seed), x_train, y_train, args.cv_folds, args.seed
     )
@@ -467,7 +491,7 @@ def run(args: argparse.Namespace) -> int:
         "label_prevalence": {
             label: float(targets[:, index].mean()) for index, label in enumerate(CHEAT_TYPES)
         },
-        "metrics": {"holdout": holdout, "cross_validation": cv_summary},
+        "metrics": {"holdout": holdout, "screening": screening, "cross_validation": cv_summary},
         "versions": library_versions(),
     }
     model_path, metadata_path = save_artifacts(final_model, metadata, out_dir)

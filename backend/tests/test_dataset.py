@@ -4,11 +4,12 @@ import hashlib
 import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from app.data import generate_dataset as gd
-from app.ml.train import TrainingDataError, prepare_frame
+from app.ml.train import TrainingDataError, prepare_frame, screening_metrics
 
 LABELS = list(gd.LABELS)
 OPTIONAL = list(gd.OPTIONAL)
@@ -400,6 +401,19 @@ def test_trainer_filters_small_samples_and_blocks_duplicate_stats(frame, monkeyp
     duplicate = frame.iloc[[0, 0]].reset_index(drop=True).drop(columns="player_id")
     with pytest.raises(TrainingDataError, match="Duplicate stats"):
         prepare_frame(duplicate, "average")
+
+
+def test_holdout_counts_false_alerts_per_player_at_served_thresholds(monkeypatch):
+    from app.config import Settings
+
+    settings = Settings(cheat_threshold=70, suspicious_threshold=45)
+    monkeypatch.setattr("app.ml.train.get_settings", lambda: settings)
+    truth = np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0], [1, 0, 1]])
+    scores = np.array([[0.695, 0.9, 0.1], [0.445, 0, 0], [0.444, 0, 0], [0.695, 0, 0]])
+    metrics = screening_metrics(truth, scores)
+    assert metrics["cheat"]["false_positives"] == 1
+    assert metrics["cheat"]["recall"] == 1
+    assert metrics["suspicious_or_higher"]["false_positive_rate"] == pytest.approx(2 / 3)
 
 
 def test_label_noise_out_of_range_is_rejected(tmp_path: Path) -> None:

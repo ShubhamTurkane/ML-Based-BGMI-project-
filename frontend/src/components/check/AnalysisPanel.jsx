@@ -249,7 +249,7 @@ function announcementFor({ stage, result, error, actionError }) {
       return `Analysis complete. ${result.reasons?.[0]?.text || "More data is needed."}`;
     }
     const headline = verdict.level === "clean" ? verdict.title : `${verdict.title}: ${verdict.label}`;
-    return `Analysis complete. ${headline}, ${Math.round(verdict.confidence)} percent confidence.`;
+    return `Analysis complete. ${headline}. Model score ${Math.round(verdict.confidence)} percent.`;
   }
   return "";
 }

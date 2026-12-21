@@ -19,7 +19,6 @@ MIN_HEIGHT = 200
 MAX_WIDTH = 8000
 MAX_HEIGHT = 8000
 BLANK_STD_THRESHOLD = 8.0
-BLANK_DISTINCT_LEVELS = 8
 MAX_AVERAGE_DAMAGE = 5000.0
 REQUIRED_FIELDS = ("matches", "kd_ratio", "headshot_pct")
 
@@ -103,8 +102,8 @@ def check_dimensions(image: Image.Image) -> None:
 def check_not_blank(image: Image.Image) -> None:
     gray = image.convert("L")
     stddev = ImageStat.Stat(gray).stddev[0]
-    distinct_levels = sum(1 for count in gray.histogram() if count > 0)
-    if stddev < BLANK_STD_THRESHOLD or distinct_levels < BLANK_DISTINCT_LEVELS:
+    # Palette and monochrome screenshots can contain readable two-colour text.
+    if stddev < BLANK_STD_THRESHOLD:
         raise AppError(
             code="blank_image",
             message="Screenshot appears to be blank or uniform.",

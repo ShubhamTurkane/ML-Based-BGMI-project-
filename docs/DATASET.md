@@ -6,11 +6,11 @@
 
 ## What this data is
 
-**The data is SIMULATED.** Every row is drawn by `backend/app/data/generate_dataset.py` from rules given by one competitive BGMI player (7 years of experience), plus assumptions listed below. Rows tagged `profile=real` appear only if a hand-collected CSV was merged with `--merge`; those rows are validated against the same rules and dropped if they break them.
+**The included model uses simulated data.** The 3,000 profiles are reproducible with seed 42. The generator applies rules given by one competitive BGMI player plus the assumptions below. Imported rows marked `profile=real` must satisfy the schema, consistency checks and match minimum. The simulator's K/D and headshot rules never override those labels.
 
 A model trained on this data reproduces expert-defined rules, and results on it do not prove real-world cheat detection.
 
-## Expert rules (ground truth, from the expert)
+## Simulation rules
 
 | Rule | Statement | How the generator and validator apply it |
 |---|---|---|
@@ -62,7 +62,24 @@ Recoil and wallhack rows with headshot 20 or less overlap heavily with legit ski
 
 ## The undecided K/D 20 to 40 zone
 
-The expert gave no rule for K/D 20 to 40 with headshot 20 or less, so the data contains no such rows. A model trained here has seen nothing in that region and its output there is extrapolation. The app should treat that region as undecided rather than trust a score.
+The bundled dataset has zero rows with 20 ≤ K/D < 40 and headshot percentage ≤ 20. Training records this count in `metadata.json`. When the count is zero, the API returns `insufficient` with reason `training_gap` for that range. The match-count check runs first. A nonzero count alone does not establish reliability in this region.
+
+## Adding reviewed examples
+
+1. Collect one de-identified record per player. Include the six stats and three binary labels listed below. Leave unavailable optional stats empty. Include a stable pseudonymous `player_id` so duplicates can be detected. Keep records with unknown outcomes out of supervised training.
+2. Assign labels using independent review or a verified outcome for each specific cheat type. A high headshot rate, a player report or an unspecified ban cannot establish an aimbot label. Include skilled clean players, cases close to the simulated thresholds, and confirmed positives with ordinary-looking stats.
+3. Reserve a separate real-player evaluation set before merging. Keep every snapshot of the same player in one set. Include multiple seasons, modes, ranks, screen resolutions and screenshot compression levels. Check OCR transcription separately from classifier performance.
+4. From `backend/`, create a candidate dataset and model without replacing the shipped model.
+
+```powershell
+.\.venv\Scripts\python.exe -m app.data.generate_dataset --merge app/data/raw/reviewed.csv --out app/data/processed/candidate.csv
+.\.venv\Scripts\python.exe -m app.data.generate_dataset --check app/data/processed/candidate.csv
+.\.venv\Scripts\python.exe -m app.ml.train --data app/data/processed/candidate.csv --out-dir build/candidate
+```
+
+The importer drops exact duplicates and invalid rows, rejects repeated player IDs and conflicting labels for identical stat lines, and replaces simulated duplicates with reviewed records. New `R` IDs are assigned after validation. Keep the original split manifest private so the same players never enter the evaluation set later.
+
+The trainer reports false alerts and recall at both app thresholds in `metrics.screening`. The original seed-42 split has 600 holdout profiles, including 360 simulated clean players. Two reached the 45% review threshold and none reached 70%. The generator encodes a deterministic headshot rule, so even perfect simulated aimbot scores cannot predict accuracy for real players. Before replacing the model, compare false alerts, precision and recall on the same untouched real-player set, including the skilled clean subgroup.
 
 ## Why matches below 20 are excluded
 

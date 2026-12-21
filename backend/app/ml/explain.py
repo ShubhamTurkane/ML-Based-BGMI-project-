@@ -41,9 +41,9 @@ FEATURE_TO_REASON: dict[str, str] = {
 
 REASON_CONTENT: dict[str, tuple[str, str]] = {
     "headshot": ("crosshair", "Headshot rate far above normal."),
-    "reaction": ("bolt", "Inhuman reaction time."),
+    "reaction": ("bolt", "Short estimated reaction time based on K/D and headshots."),
     "kd": ("trend", "K/D ratio far above normal."),
-    "recoil": ("crosshair", "Near-perfect recoil control."),
+    "recoil": ("crosshair", "High estimated recoil control based on aggregate stats."),
     "damage": ("bolt", "Damage output far above normal."),
     "placement": ("trend", "Placement consistency far above normal."),
     "kd_jump": ("trend", "Sudden K/D jump in 2 days."),
@@ -211,7 +211,8 @@ def _explain(
         scores["kd_jump"] = max(scores.values()) * 0.95 if scores else 1.0
     ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:MAX_REASONS]
     if not ranked:
-        return [dict(CLEAN_REASON)]
+        return [{"key": "review", "icon": "trend",
+                 "text": "The model flagged this combination of stats. Check the extracted values."}]
     return [_reason(key) for key, _ in ranked]
 
 

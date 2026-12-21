@@ -93,7 +93,7 @@ export default function VerdictCard({ verdict, probabilities, compact = false, t
     <div
       className="verdict-card__meter"
       role="progressbar"
-      aria-label="Confidence"
+      aria-label="Model score"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(confidence)}
@@ -104,7 +104,7 @@ export default function VerdictCard({ verdict, probabilities, compact = false, t
 
   const confidenceLine = (
     <p className="verdict-card__confidence">
-      <span className="verdict-card__confidence-label">Confidence:</span>{" "}
+      <span className="verdict-card__confidence-label">Model score</span>{" "}
       <strong className="verdict-card__confidence-value">{confidenceText}</strong>
     </p>
   );
