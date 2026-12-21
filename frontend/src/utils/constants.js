@@ -1,9 +1,4 @@
-const rawBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
-
-export const API_BASE_URL = String(rawBase).trim().replace(/\/+$/, "");
-
 export const MAX_UPLOAD_MB = 8;
-export const ACCEPTED_TYPES = ["image/png", "image/jpeg"];
 
 export const STEPS = ["Upload", "Scan", "Analyze", "Verdict"];
 

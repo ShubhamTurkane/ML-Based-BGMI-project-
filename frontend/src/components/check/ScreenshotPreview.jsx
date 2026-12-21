@@ -129,6 +129,8 @@ const ScreenshotPreview = forwardRef(function ScreenshotPreview(
   ref
 ) {
   const [open, setOpen] = useState(false);
+  const [failedUrl, setFailedUrl] = useState(null);
+  const canPreview = previewUrl && failedUrl !== previewUrl;
   const thumbRef = useRef(null);
   const wasOpenRef = useRef(false);
 
@@ -162,11 +164,13 @@ const ScreenshotPreview = forwardRef(function ScreenshotPreview(
             type="button"
             className="shot__thumb"
             onClick={() => setOpen(true)}
-            disabled={!previewUrl}
+            disabled={!canPreview}
             aria-haspopup="dialog"
-            aria-label={`Open preview of ${file.name}`}
+            aria-label={canPreview ? `Open preview of ${file.name}` : "Preview unavailable in this browser"}
           >
-            {previewUrl ? <img className="shot__image" src={previewUrl} alt="" /> : <ImageIcon />}
+            {canPreview ? (
+              <img className="shot__image" src={previewUrl} alt="" onError={() => setFailedUrl(previewUrl)} />
+            ) : <ImageIcon />}
           </button>
           <span className="shot__name" title={file.name}>
             {file.name}
@@ -185,7 +189,7 @@ const ScreenshotPreview = forwardRef(function ScreenshotPreview(
       <div hidden={Boolean(file)}>
         <DropZone ref={ref} compact onFile={onReplace} error={file ? null : message} disabled={busy} />
       </div>
-      {open && previewUrl && file ? <Lightbox url={previewUrl} name={file.name} onClose={closeLightbox} /> : null}
+      {open && canPreview && file ? <Lightbox url={previewUrl} name={file.name} onClose={closeLightbox} /> : null}
     </div>
   );
 });

@@ -351,6 +351,15 @@ def test_health_reports_status(client: TestClient) -> None:
     [
         pytest.param("player_stats.png", "image/png", "PNG", id="png"),
         pytest.param("player_stats.jpg", "image/jpeg", "JPEG", id="jpeg"),
+        pytest.param("player_stats.JPEG", "image/jpeg", "JPEG", id="jpeg-upper"),
+        pytest.param("player_stats.webp", "image/webp", "WEBP", id="webp"),
+        pytest.param("player_stats.bmp", "image/bmp", "BMP", id="bmp"),
+        pytest.param("player_stats.gif", "image/gif", "GIF", id="gif"),
+        pytest.param("player_stats.tif", "image/tiff", "TIFF", id="tiff"),
+        pytest.param("player_stats.heic", "image/heic", "HEIF", id="heic"),
+        pytest.param("player_stats.avif", "image/avif", "AVIF", id="avif"),
+        pytest.param("screenshot", "application/octet-stream", "QOI", id="unknown-mime"),
+        pytest.param(".png", "image/png", "WEBP", id="clipboard-wrong-extension"),
     ],
 )
 def test_example_stats_return_full_contract_response(
@@ -480,7 +489,9 @@ def test_missing_file_is_rejected(client: TestClient) -> None:
     "filename, content_type, data",
     [
         pytest.param("notes.txt", "text/plain", b"just some plain text", id="text"),
-        pytest.param("anim.gif", "image/gif", encode(noise_image(), "GIF"), id="gif"),
+        pytest.param("anim.gif", "image/gif", b"not a gif", id="fake-gif"),
+        pytest.param("drawing.svg", "image/svg+xml", b"<svg></svg>", id="svg"),
+        pytest.param("drawing.eps", "image/eps", b"%!PS-Adobe-3.0 EPSF-3.0", id="eps"),
         pytest.param("doc.pdf", "application/pdf", b"%PDF-1.4\n%%EOF\n", id="pdf"),
         pytest.param("disguised.png", "image/png", b"text pretending to be an image", id="disguised"),
     ],
@@ -491,6 +502,44 @@ def test_unsupported_file_type_is_rejected(
     response = post_analyze(client, data, filename, content_type)
     assert response.status_code == 415
     assert error_detail(response)["code"] == "invalid_file_type"
+
+
+def test_animated_gif_uses_first_frame(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = io.BytesIO()
+    first = noise_image().quantize()
+    first.save(buffer, format="GIF", save_all=True, append_images=[solid_image((0, 0, 0), 360, 240)])
+
+    def extractor(image, required_present):
+        assert image.mode == "RGB"
+        assert image.tobytes() == first.convert("RGB").tobytes()
+        return stats_tokens(EXAMPLE_ROWS)
+
+    use_extractor(monkeypatch, extractor)
+    response = post_analyze(client, buffer.getvalue(), "stats.gif", "image/gif")
+    assert response.status_code == 200
+
+
+def test_transparent_pixels_cannot_supply_stats(client: TestClient) -> None:
+    image = noise_image()
+    image.putalpha(0)
+    response = post_analyze(client, encode(image, "PNG"))
+    assert error_detail(response)["code"] == "blank_image"
+
+
+def test_oversized_dimensions_rejected_before_pixel_load(client: TestClient) -> None:
+    response = post_analyze(client, encode(solid_image((0, 0, 0), 8001, 200), "PNG"))
+    assert error_detail(response)["code"] == "invalid_image"
+
+
+def test_live_frontend_preflight_allowed(make_client: Callable[..., TestClient]) -> None:
+    from app.config import Settings
+
+    origin = "https://ml-based-bgmi-project.vercel.app"
+    client = make_client(CORS_ORIGINS=",".join(Settings.model_fields["cors_origins"].default))
+    response = client.options("/api/analyze", headers={
+        "Origin": origin, "Access-Control-Request-Method": "POST",
+    })
+    assert response.headers["access-control-allow-origin"] == origin
 
 
 def test_oversized_upload_is_rejected(make_client: Callable[..., TestClient]) -> None:

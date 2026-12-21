@@ -1,0 +1,44 @@
+"""Exercise the production OCR path with a synthetic, fully known stats screen."""
+
+import io
+from pathlib import Path
+
+import reportlab
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFont
+
+from app.config import get_settings
+from app.core import ocr
+from app.main import create_app
+from app.ml.model import reset_model_cache
+
+
+def test_serverless_scan_and_pdf(monkeypatch):
+    monkeypatch.setenv("OCR_ENGINE", "tesseract")
+    monkeypatch.setenv("WARMUP_OCR", "false")
+    monkeypatch.setattr(ocr, "_engine", None)
+    get_settings.cache_clear()
+    reset_model_cache()
+    try:
+        image = Image.new("RGB", (860, 520), (26, 35, 53))
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.truetype(str(Path(reportlab.__file__).parent / "fonts" / "VeraBd.ttf"), 34)
+        rows = [("Matches", "284"), ("K/D Ratio", "2.64"), ("Headshot %", "12.5%"),
+                ("Wins", "14"), ("Top 10", "72"), ("Damage", "485")]
+        for i, (name, value) in enumerate(rows):
+            draw.text((70, 40 + i * 74), name, font=font, fill="white")
+            draw.text((520, 40 + i * 74), value, font=font, fill="white")
+        data = io.BytesIO()
+        image.save(data, format="WEBP")
+        with TestClient(create_app()) as client:
+            response = client.post("/api/analyze", files={"file": ("stats.webp", data.getvalue(), "image/webp")})
+            assert response.status_code == 200
+            result = response.json()
+            assert result["stats"] == dict(matches=284, kd_ratio=2.64, headshot_pct=12.5,
+                                           wins=14, top10=72, damage=485)
+            assert result["meta"]["model_source"] == "trained"
+            assert client.get("/api/health").json()["ocr_ready"]
+            assert client.post("/api/report", json=result).content.startswith(b"%PDF")
+    finally:
+        reset_model_cache()
+        get_settings.cache_clear()

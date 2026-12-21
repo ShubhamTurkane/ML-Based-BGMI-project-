@@ -25,3 +25,5 @@ backend/app/data/raw/*
 backend/app/data/processed/*
 !backend/app/data/processed/.gitkeep
 .EasyOCR/
+backend/build/
+backend/*.egg-info/

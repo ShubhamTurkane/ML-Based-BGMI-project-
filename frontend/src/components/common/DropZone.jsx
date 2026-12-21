@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
-import { ACCEPTED_TYPES } from "../../utils/constants.js";
+import { MAX_UPLOAD_MB } from "../../utils/constants.js";
+import { IMAGE_ACCEPT } from "../../utils/uploads.js";
 import { humanFileSize } from "../../utils/formatters.js";
 
 function CloudUploadIcon() {
@@ -54,7 +55,7 @@ function imageFromClipboard(event) {
     if (item.kind === "file" && item.type.startsWith("image/")) {
       const blob = item.getAsFile();
       if (blob) {
-        return new File([blob], blob.name || "pasted-screenshot.png", { type: blob.type });
+        return new File([blob], blob.name || "pasted-screenshot", { type: blob.type });
       }
     }
   }
@@ -198,7 +199,7 @@ const DropZone = forwardRef(function DropZone(
           ref={inputRef}
           className="dropzone__input"
           type="file"
-          accept={ACCEPTED_TYPES.join(",")}
+          accept={IMAGE_ACCEPT}
           tabIndex={-1}
           disabled={disabled}
           aria-hidden="true"
@@ -211,8 +212,8 @@ const DropZone = forwardRef(function DropZone(
           {hint ? <span className="dropzone__hint">{hint}</span> : null}
         </span>
         <span className="dropzone__chips" aria-hidden="true">
-          <span className="dropzone__chip">PNG</span>
-          <span className="dropzone__chip">JPG</span>
+          <span className="dropzone__chip">Images</span>
+          <span className="dropzone__chip">Up to {MAX_UPLOAD_MB} MB</span>
         </span>
       </div>
       {message ? (

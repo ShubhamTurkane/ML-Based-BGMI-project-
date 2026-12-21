@@ -2,15 +2,9 @@ import { useCallback, useState } from "react";
 import Button from "../common/Button.jsx";
 import DropZone from "../common/DropZone.jsx";
 import Panel from "../common/Panel.jsx";
-import { MAX_UPLOAD_MB } from "../../utils/constants.js";
+import { fileProblem } from "../../utils/uploads.js";
+import { humanFileSize } from "../../utils/formatters.js";
 
-const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/jpg"];
-const ACCEPTED_EXTENSIONS = [".png", ".jpg", ".jpeg"];
-// Keep the Home card in sync with the backend limit (MAX_UPLOAD_MB = 8).
-// The old hard-coded 10 MB let users pick a file the backend would refuse.
-const MAX_FILE_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
-const BYTES_PER_KB = 1024;
-const BYTES_PER_MB = 1024 * 1024;
 const EMPTY_MESSAGE = "Choose a screenshot first";
 
 function ArrowIcon() {
@@ -69,45 +63,6 @@ function CloseIcon() {
   );
 }
 
-function hasAcceptedExtension(name) {
-  const lower = typeof name === "string" ? name.toLowerCase() : "";
-  return ACCEPTED_EXTENSIONS.some((extension) => lower.endsWith(extension));
-}
-
-function hasAcceptedType(file) {
-  const type = typeof file.type === "string" ? file.type.toLowerCase() : "";
-  if (type) {
-    return ACCEPTED_TYPES.includes(type);
-  }
-  return hasAcceptedExtension(file.name);
-}
-
-function formatSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) {
-    return "";
-  }
-  if (bytes >= BYTES_PER_MB) {
-    return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`;
-  }
-  return `${Math.max(1, Math.round(bytes / BYTES_PER_KB))} KB`;
-}
-
-function validateFile(file) {
-  if (!file || typeof file !== "object" || typeof file.size !== "number") {
-    return "That file could not be read.";
-  }
-  if (!hasAcceptedType(file)) {
-    return "Only PNG or JPG screenshots are supported.";
-  }
-  if (file.size <= 0) {
-    return "That file is empty.";
-  }
-  if (file.size > MAX_FILE_BYTES) {
-    return `That file is too large. The limit is ${Math.round(MAX_FILE_BYTES / BYTES_PER_MB)} MB.`;
-  }
-  return null;
-}
-
 export default function UploadCard({ onAnalyze }) {
   const [file, setFile] = useState(null);
   const [message, setMessage] = useState(null);
@@ -115,9 +70,9 @@ export default function UploadCard({ onAnalyze }) {
   const [shakeStep, setShakeStep] = useState(0);
 
   const handleFile = useCallback((selected) => {
-    const problem = validateFile(selected);
+    const problem = fileProblem(selected);
     if (problem) {
-      setMessage(problem);
+      setMessage(problem.message);
       return;
     }
     setFile(selected);
@@ -163,7 +118,7 @@ export default function UploadCard({ onAnalyze }) {
             <span className="upload__chip-name" title={file.name}>
               {file.name}
             </span>
-            <span className="upload__chip-size">{formatSize(file.size)}</span>
+            <span className="upload__chip-size">{humanFileSize(file.size)}</span>
             <button
               type="button"
               className="upload__chip-remove"

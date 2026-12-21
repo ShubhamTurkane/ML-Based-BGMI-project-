@@ -1,13 +1,19 @@
 import io
 import math
 
-from PIL import Image, ImageOps, ImageStat
+from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
+from pillow_heif import register_heif_opener
 
 from app.config import get_settings
 from app.schemas.analysis import AppError
 
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-JPEG_MAGIC = b"\xff\xd8\xff"
+register_heif_opener()
+Image.init()
+# Only self-contained raster decoders. Never invoke external document renderers.
+RASTER_FORMATS = tuple(
+    name for name in Image.OPEN
+    if name not in {"EPS", "WMF", "MPEG", "BUFR", "GRIB", "HDF5", "IPTC"}
+)
 MIN_WIDTH = 300
 MIN_HEIGHT = 200
 MAX_WIDTH = 8000
@@ -38,79 +44,47 @@ def validate_upload(
             message=f"Uploaded file is larger than the {max_bytes / (1024 * 1024):g} MB limit.",
             status_code=413,
         )
-    detected = detect_format(data)
-    if detected is None:
-        raise AppError(
-            code="invalid_file_type",
-            message="Only PNG and JPEG screenshots are supported.",
-            status_code=415,
-        )
-    declared = declared_format(filename, content_type)
-    if declared is not None and declared != detected:
-        raise AppError(
-            code="invalid_file_type",
-            message="File content does not match its declared type.",
-            status_code=415,
-        )
+    # Camera apps and clipboard uploads can supply a generic MIME type or no suffix.
+    # Validate the bytes themselves, regardless of the client-supplied metadata.
     image = decode_image(data)
-    check_dimensions(image)
-    check_not_blank(image)
+    try:
+        check_dimensions(image)
+        check_not_blank(image)
+    except Exception:
+        image.close()
+        raise
     return image
-
-
-def detect_format(data: bytes) -> str | None:
-    if data.startswith(PNG_MAGIC):
-        return "png"
-    if data.startswith(JPEG_MAGIC):
-        return "jpeg"
-    return None
-
-
-def declared_format(filename: str | None, content_type: str | None) -> str | None:
-    from_filename = extension_format(filename)
-    if from_filename is not None:
-        return from_filename
-    return content_type_format(content_type)
-
-
-def extension_format(filename: str | None) -> str | None:
-    if not filename or "." not in filename:
-        return None
-    suffix = filename.rsplit(".", 1)[-1].strip().lower()
-    if suffix == "png":
-        return "png"
-    if suffix in ("jpg", "jpeg"):
-        return "jpeg"
-    return None
-
-
-def content_type_format(content_type: str | None) -> str | None:
-    if not content_type:
-        return None
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    if media_type == "image/png":
-        return "png"
-    if media_type in ("image/jpeg", "image/jpg", "image/pjpeg"):
-        return "jpeg"
-    return None
 
 
 def decode_image(data: bytes) -> Image.Image:
     try:
-        with Image.open(io.BytesIO(data)) as probe:
-            probe.verify()
-        with Image.open(io.BytesIO(data)) as source:
-            oriented = ImageOps.exif_transpose(source)
-            image = oriented.convert("RGB")
+        # Decode only the initial frame/page. Check the upper bound before loading pixels.
+        with Image.open(io.BytesIO(data), formats=RASTER_FORMATS) as source:
+            if source.width > MAX_WIDTH or source.height > MAX_HEIGHT:
+                check_dimensions(source)
+            ImageOps.exif_transpose(source, in_place=True)
+            if source.has_transparency_data:
+                rgba = source.convert("RGBA")
+                background = Image.new("RGB", source.size, "white")
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                return background
+            return source.convert("RGB")
+    except UnidentifiedImageError as exc:
+        if not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")):
+            raise AppError(
+                code="invalid_file_type",
+                message="Unrecognized image format. Choose a raster image or export it as PNG.",
+                status_code=415,
+            ) from exc
+        raise AppError(code="invalid_image", message="Image data is damaged.", status_code=400) from exc
+    except AppError:
+        raise
     except Exception as exc:
         raise AppError(
             code="invalid_image",
             message="Uploaded file is not a readable image.",
             status_code=400,
         ) from exc
-    if image.width <= 0 or image.height <= 0:
-        raise AppError(code="invalid_image", message="Uploaded image has no pixels.", status_code=400)
-    return image
 
 
 def check_dimensions(image: Image.Image) -> None:

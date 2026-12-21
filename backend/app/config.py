@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -21,10 +22,13 @@ class Settings(BaseSettings):
     app_env: Literal["development", "production"] = "development"
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://ml-based-bgmi-project.vercel.app",
         "https://cheat-check-bgmi.vercel.app",
     ]
     cors_origin_regex: str = "^https://cheat-check-bgmi-(?:git-)?[a-zA-Z0-9_-]+\\.vercel\\.app$"
     max_upload_mb: int = Field(default=8, ge=1)
+    ocr_engine: Literal["easyocr", "tesseract"] = "tesseract" if os.getenv("VERCEL") else "easyocr"
     ocr_langs: str = "en"
     ocr_gpu: bool = False
     ocr_max_side: int = Field(default=1600, ge=256)

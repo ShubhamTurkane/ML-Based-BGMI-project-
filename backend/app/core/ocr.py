@@ -3,7 +3,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import easyocr
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
@@ -103,6 +102,13 @@ def warmup_ocr() -> None:
 
 def build_reader() -> Any:
     settings = get_settings()
+    if settings.ocr_engine == "tesseract":
+        from app.core.tesseract import TesseractReader
+
+        return TesseractReader()
+
+    import easyocr
+
     model_directory = settings.easyocr_model_dir.strip() or None
     return easyocr.Reader(
         lang_list=language_codes(settings.ocr_langs),

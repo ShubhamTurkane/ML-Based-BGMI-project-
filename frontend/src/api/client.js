@@ -1,5 +1,5 @@
 import axios from "axios";
-import { API_BASE_URL } from "../utils/constants.js";
+import { prepareUpload } from "../utils/uploads.js";
 
 const REQUEST_TIMEOUT_MS = 60000;
 
@@ -14,17 +14,21 @@ const STATUS_CODES = {
 const STATUS_MESSAGES = {
   400: "That image could not be processed. Try another screenshot.",
   413: "That file is too large. Try a smaller screenshot.",
-  415: "Only PNG or JPG screenshots are supported.",
+  404: "The analysis API is missing from this deployment. Check the backend configuration.",
+  415: "Choose a readable image of the stats screen.",
   422: "We could not read enough stats from that screenshot.",
   429: "Too many requests. Please wait a minute and try again.",
+  502: "The analysis server is unavailable. Please retry in a moment.",
+  503: "The analysis server is starting. Please retry in a moment.",
+  504: "The analysis server took too long. Retry with a smaller image.",
 };
 
 const FALLBACK_MESSAGE = "Something went wrong on our side. Please try again.";
 const TIMEOUT_MESSAGE = "The server took too long to respond. Please try again.";
-const NETWORK_MESSAGE = "Cannot reach the server. Check your connection and try again.";
+const NETWORK_MESSAGE = "Cannot reach the analysis API. Check the server connection and retry.";
 
 const http = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: __API_ORIGIN__,
   timeout: REQUEST_TIMEOUT_MS,
 });
 
@@ -94,7 +98,8 @@ export async function analyzeImage(file, options = {}, request = {}) {
   const { gameMode, region, perspective } = options;
   const { signal, onUploadProgress } = request;
   const body = new FormData();
-  body.append("file", file, file.name);
+  const upload = await prepareUpload(file, !__API_ORIGIN__ && import.meta.env.PROD);
+  body.append("file", upload, upload.name);
   if (gameMode) {
     body.append("game_mode", gameMode);
   }
@@ -105,6 +110,9 @@ export async function analyzeImage(file, options = {}, request = {}) {
     body.append("perspective", perspective);
   }
   const response = await http.post("/api/analyze", body, { signal, onUploadProgress });
+  if (!response.data?.analysis_id || !response.data?.verdict) {
+    throw buildError("internal_error", STATUS_MESSAGES[404], [], response.status);
+  }
   return response.data;
 }
 
@@ -113,5 +121,8 @@ export async function downloadReport(analysis) {
     responseType: "blob",
     headers: { "Content-Type": "application/json" },
   });
+  if (!response.data.type.startsWith("application/pdf")) {
+    throw buildError("internal_error", STATUS_MESSAGES[404], [], response.status);
+  }
   return response.data;
 }

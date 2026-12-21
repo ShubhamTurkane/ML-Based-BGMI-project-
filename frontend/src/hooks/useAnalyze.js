@@ -1,27 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { analyzeImage, downloadReport } from "../api/client.js";
 import {
-  ACCEPTED_TYPES,
   DEFAULT_GAME_MODE,
   DEFAULT_PERSPECTIVE,
   DEFAULT_REGION,
-  MAX_UPLOAD_MB,
 } from "../utils/constants.js";
-import { buildShareText, humanFileSize } from "../utils/formatters.js";
+import { buildShareText } from "../utils/formatters.js";
+import { fileProblem } from "../utils/uploads.js";
 
-const BYTES_PER_MB = 1024 * 1024;
-const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * BYTES_PER_MB;
 const TIMER_INTERVAL_MS = 100;
 const URL_REVOKE_DELAY_MS = 10000;
-const EXTENSION_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg" };
 const SHARE_TITLE = "CheatCheck - BGMI result";
-
-const NO_FILE_ERROR = {
-  code: "invalid_request",
-  message: "Choose a stats screenshot first.",
-  missingFields: [],
-  status: 0,
-};
 
 const NO_RESULT_ERROR = {
   code: "invalid_request",
@@ -30,33 +19,8 @@ const NO_RESULT_ERROR = {
   status: 0,
 };
 
-function typeFromName(name) {
-  const extension = String(name || "").split(".").pop().toLowerCase();
-  return EXTENSION_TYPES[extension] || "";
-}
-
 function clientError(code, message) {
   return { code, message, missingFields: [], status: 0 };
-}
-
-function fileProblem(file) {
-  if (!file || typeof file.size !== "number") {
-    return NO_FILE_ERROR;
-  }
-  const type = file.type || typeFromName(file.name);
-  if (!ACCEPTED_TYPES.includes(type)) {
-    return clientError("invalid_file_type", "Only PNG or JPG screenshots are supported.");
-  }
-  if (file.size === 0) {
-    return clientError("invalid_image", "That file is empty. Choose another screenshot.");
-  }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    return clientError(
-      "file_too_large",
-      `That file is ${humanFileSize(file.size)}. The limit is ${MAX_UPLOAD_MB} MB.`
-    );
-  }
-  return null;
 }
 
 function toAppError(error) {
@@ -216,7 +180,7 @@ export default function useAnalyze() {
     async (fileOverride) => {
       const override = typeof File !== "undefined" && fileOverride instanceof File ? fileOverride : null;
       const target = override || file;
-      const problem = target ? fileProblem(target) : NO_FILE_ERROR;
+      const problem = fileProblem(target);
       if (problem) {
         setError(problem);
         return null;

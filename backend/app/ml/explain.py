@@ -1,6 +1,7 @@
 import logging
 import math
 import threading
+from importlib.util import find_spec
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -136,7 +137,7 @@ def _shap_contributions(
 def _contributions(
     model: CheatModel, vector: Sequence[float], cheat_type: str
 ) -> tuple[dict[str, float], float]:
-    if model.source == "trained":
+    if model.source == "trained" and find_spec("shap") is not None:
         try:
             return _shap_contributions(model, vector, cheat_type), MIN_CONTRIBUTION_TRAINED
         except Exception:
