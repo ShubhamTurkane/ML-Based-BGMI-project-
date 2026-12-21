@@ -104,6 +104,40 @@ def with_pair(
     return pairs
 
 
+@pytest.mark.parametrize("label", ["F/D Ratio", "F/D", "F D", "FD Ratio", "FZD Ratio"])
+def test_bgmi_finishes_ratio(label: str) -> None:
+    parsed = parse_stats(stacked_tokens(with_pair(1, label=label)))
+    assert parsed.kd_ratio == pytest.approx(12.6)
+    assert parsed.ratio_label == "F/D"
+
+
+def test_kd_takes_precedence_if_both_ratios_are_shown() -> None:
+    parsed = parse_stats(inline_tokens([("F/D Ratio", "5.6"), ("K/D Ratio", "6.7")]))
+    assert parsed.ratio_label == "K/D"
+    assert parsed.kd_ratio == 6.7
+
+
+@pytest.mark.parametrize("finishes, expected", [("225", 3.75), ("226", None)])
+def test_lost_fd_decimal_requires_independent_confirmation(finishes: str, expected: float | None) -> None:
+    parsed = parse_stats(stacked_tokens([
+        ("Matches", "60"), ("Finishes", finishes), ("F/D Ratio", "375"),
+    ]))
+    assert parsed.kd_ratio == expected
+    assert parsed.ratio_label == "F/D"
+
+
+def test_do_not_substitute_highest_damage_or_headshot_count_for_missing_stats() -> None:
+    parsed = parse_stats([
+        make_token("Damage", 275, 200), make_token("Match", 300, 227),
+        make_token("2375", 300, 265), make_token("Headshots", 600, 205),
+        make_token("31", 610, 245), make_token("Top 10", 900, 205),
+        make_token("80.0%", 915, 245),
+    ])
+    assert parsed.matches is None
+    assert parsed.headshot_pct is None
+    assert parsed.top10 is None
+
+
 def assert_example(parsed: ParsedStats) -> None:
     assert parsed.matches == 284
     assert parsed.kd_ratio == pytest.approx(12.6)

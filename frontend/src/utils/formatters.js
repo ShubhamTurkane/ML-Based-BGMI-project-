@@ -159,6 +159,8 @@ export function buildShareText(result) {
 
   const lines = [];
   lines.push("CheatCheck-BGMI result");
+  if (result.meta?.reviewed) lines.push("Stats reviewed manually.");
+  if (result.meta?.ratio_label === "F/D") lines.push("The model uses F/D as an estimate for K/D.");
 
   const { verdict } = result;
   if (verdict.level === "insufficient") {
@@ -185,7 +187,7 @@ export function buildShareText(result) {
   const stats = result.stats && typeof result.stats === "object" ? result.stats : {};
   const statLine = [
     `Matches ${formatNumber(stats.matches)}`,
-    `K/D ${formatKD(stats.kd_ratio)}`,
+    `${result.meta?.ratio_label || "K/D"} ${formatKD(stats.kd_ratio)}`,
     `Headshot ${formatPercent(stats.headshot_pct, 1)}`,
   ].join(" | ");
   lines.push(statLine);

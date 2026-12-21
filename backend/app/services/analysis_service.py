@@ -11,11 +11,11 @@ from starlette.concurrency import run_in_threadpool
 from app.config import Settings, get_settings
 from app.core.features import build_features, is_low_sample, to_comparison, to_radar
 from app.core.ocr import Token, extract_tokens_two_pass
-from app.core.parser import parse_stats
+from app.core.parser import ParsedStats, parse_stats
 from app.core.validators import ensure_sufficient, validate_stats, validate_upload
 from app.ml.explain import explain
 from app.ml.model import CHEAT_TYPES, apply_sample_dampening, load_model
-from app.schemas.analysis import AnalysisResponse, AppError
+from app.schemas.analysis import AnalysisResponse, AppError, RatioLabel, ReviewRequest
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,8 @@ def _core_fields_present(tokens: list[Token]) -> bool:
         parsed = parse_stats(tokens)
     except Exception:
         return False
-    return all(getattr(parsed, field, None) is not None for field in CORE_FIELDS)
+    stats = {field: getattr(parsed, field) for field in CORE_FIELDS}
+    return not validate_stats(stats) and all(value is not None for value in stats.values())
 
 
 def _drop_inconsistent(stats: StatsDict) -> None:
@@ -172,7 +173,7 @@ def _drop_inconsistent(stats: StatsDict) -> None:
 
 def _scan(
     data: bytes, filename: str, content_type: str, max_bytes: int
-) -> tuple[StatsDict, list[float] | None, float]:
+) -> tuple[StatsDict, ParsedStats]:
     image = validate_upload(filename, content_type, data, max_bytes)
     try:
         tokens = extract_tokens_two_pass(image, _core_fields_present)
@@ -185,14 +186,14 @@ def _scan(
         "headshot_pct": _as_float(parsed.headshot_pct),
         "wins": _as_int(parsed.wins),
         "top10": _as_int(parsed.top10),
-        "damage": _as_int(parsed.damage),
+        "damage": _as_float(parsed.damage),
     }
     warnings = validate_stats(stats)
     if warnings:
         logger.info("Stats warnings: %s", warnings)
     _drop_inconsistent(stats)
-    ensure_sufficient(stats)
-    return stats, parsed.kd_history, _confidence_fraction(parsed.mean_confidence)
+    ensure_sufficient(stats, parsed.ratio_label)
+    return stats, parsed
 
 
 def _build_kd_trend(history: list[float] | None) -> list[dict[str, Any]] | None:
@@ -326,11 +327,35 @@ async def run_analysis(
     finally:
         await file.close()
 
-    stats, kd_history, ocr_confidence = await run_in_threadpool(
+    stats, parsed = await run_in_threadpool(
         _scan, data, filename, content_type, max_bytes
     )
-    kd_trend = _build_kd_trend(kd_history)
-    scored = await run_in_threadpool(_score, stats, kd_trend, settings)
+    return await _finish_analysis(
+        stats, started, filename, mode, area, view, parsed.ratio_label, parsed
+    )
+
+
+async def run_review(request: ReviewRequest) -> AnalysisResponse:
+    started = time.perf_counter()
+    stats = request.stats.model_dump()
+    if validate_stats(stats):
+        raise AppError(
+            code="invalid_request",
+            message="Check that wins and Top 10 are within the match count and damage is in range.",
+            status_code=422,
+        )
+    return await _finish_analysis(
+        stats, started, _safe_filename(request.filename), request.game_mode,
+        request.region, request.perspective, request.ratio_label,
+    )
+
+
+async def _finish_analysis(
+    stats: StatsDict, started: float, filename: str, mode: str, area: str, view: str,
+    ratio_label: RatioLabel, parsed: ParsedStats | None = None,
+) -> AnalysisResponse:
+    kd_trend = _build_kd_trend(parsed.kd_history) if parsed else None
+    scored = await run_in_threadpool(_score, stats, kd_trend, get_settings())
     scan_time = round(time.perf_counter() - started, 1)
 
     return AnalysisResponse.model_validate(
@@ -346,7 +371,9 @@ async def run_analysis(
                 "model_source": scored["model_source"],
                 "low_sample": scored["low_sample"],
                 "imputed_fields": scored["imputed_fields"],
-                "ocr_mean_confidence": ocr_confidence,
+                "ocr_mean_confidence": _confidence_fraction(parsed.mean_confidence) if parsed else None,
+                "ratio_label": ratio_label,
+                "reviewed": parsed is None,
             },
             "stats": stats,
             "radar": scored["radar"],

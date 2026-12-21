@@ -34,7 +34,7 @@ Validate file (type, size, dimensions, not blank)        core/validators.py
 OCR with EasyOCR or Tesseract, up to two passes              core/ocr.py
    |
    v
-Parse stats from the text (matches, K/D, headshot %,      core/parser.py
+Parse stats from the text (matches, K/D or F/D, headshot %, core/parser.py
 wins, top 10, damage, optional 7-day K/D)
    |
    v
@@ -296,8 +296,10 @@ Response (`AnalysisResponse`):
 | `meta.model_source` | `"trained"` or `"heuristic"` |
 | `meta.low_sample` | `true` when the player has fewer than `MIN_MATCHES_FOR_CONFIDENCE` matches (no verdict is issued) |
 | `meta.imputed_fields` | Optional stats that were not found and were filled with typical values (any of `wins`, `top10`, `damage`) |
-| `meta.ocr_mean_confidence` | Average OCR confidence, 0 to 1 |
-| `stats` | Numbers read from the screenshot. `wins`, `top10`, `damage` can be `null` |
+| `meta.ocr_mean_confidence` | Average OCR confidence, 0 to 1, or `null` for manual review |
+| `meta.ratio_label` | `K/D` or `F/D`. When only F/D is available, the model uses it as an estimate for its K/D input (`stats.kd_ratio`). |
+| `meta.reviewed` | `true` for manually submitted stats |
+| `stats` | Numbers read from the screenshot or reviewed by the user. `wins`, `top10`, `damage` can be `null`. Damage can have a fractional part. |
 | `radar` | Five axes, each 0 to 100 (`headshot_rate`, `reaction_time`, `recoil_control`, `kd_spike`, `damage_match`) |
 | `comparison` | Player value vs a typical player for headshot rate, reaction time (ms), recoil control. `fill` is the bar length (0 to 1). `estimated: true` means the value is derived, not read |
 | `kd_trend` | Seven `{day, kd}` points, or `null` when the screenshot did not contain seven daily values |
@@ -315,9 +317,19 @@ Response (`AnalysisResponse`):
 
 The two thresholds can be changed with `CHEAT_THRESHOLD` and `SUSPICIOUS_THRESHOLD`. The percentages are model scores. They have no calibration against real-player outcomes. Below the minimum match count or in the [documented training gap](docs/DATASET.md), `level` is `insufficient`, `title` is `NEED MORE DATA`, and the zero scores stand for a withheld result. Check `reasons` for details.
 
+### `POST /api/review`
+
+If a scan returns `insufficient_stats`, Check Player pre-fills the review form using `detail.partial_stats` and `detail.ratio_label`. Check the ratio label and supply the missing values. The browser sends only JSON for review and keeps the screenshot local during this step.
+
+```json
+{"ratio_label":"F/D","stats":{"matches":120,"kd_ratio":3.75,"headshot_pct":14.5,"wins":18,"top10":65,"damage":612.7}}
+```
+
+Enter the headshot percentage in percentage points. The optional fields `filename`, `game_mode`, `region` and `perspective` go alongside `stats`. The response uses the same scoring rules and schema as an automatic scan. F/D and K/D can differ, and the simulated training data does not validate this substitution for real players.
+
 ### `POST /api/report`
 
-Send the full `AnalysisResponse` JSON you got from `/api/analyze` as the request body. No extra fields are allowed. The response is a PDF:
+Send the full `AnalysisResponse` JSON from `/api/analyze` or `/api/review` as the request body. The response is a PDF.
 
 ```
 Content-Type: application/pdf
@@ -326,14 +338,14 @@ Content-Disposition: attachment; filename="cheatcheck-report-<analysis_id>.pdf"
 
 ### Rate limit
 
-`POST /api/analyze` and `POST /api/report` are limited per client IP to `RATE_LIMIT_PER_MINUTE` requests per minute (default 20, set to 0 to switch it off). Going over returns `429` with a `Retry-After` header.
+`POST /api/analyze`, `POST /api/review` and `POST /api/report` share the per-IP limit of `RATE_LIMIT_PER_MINUTE` requests per minute (default 20, set to 0 to switch it off). Going over returns `429` with a `Retry-After` header.
 
 ### Errors
 
 Every error has the same shape:
 
 ```json
-{"detail": {"code": "insufficient_stats", "message": "Required stats could not be read from the screenshot.", "missing_fields": ["kd_ratio"]}}
+{"detail": {"code": "insufficient_stats", "message": "Required stats could not be read from the screenshot.", "missing_fields": ["kd_ratio"], "partial_stats": {"matches":120, "headshot_pct":14.5}, "ratio_label":"F/D"}}
 ```
 
 `missing_fields` only appears when it is relevant.
@@ -455,7 +467,7 @@ If the CSV is missing, the command stops with a clear message and exit code 2.
 
 ### Vercel frontend and API
 
-Use `frontend` as the Vercel project root and the Vite preset. Keep access to files outside the project root enabled. Leave `VITE_API_BASE_URL` unset. The Vite build runs `npm run build` and outputs `dist`. The Python function in `frontend/api/[route].py` serves `/api/health`, `/api/analyze` and `/api/report`. The uv path dependency in `frontend/pyproject.toml` packages `../backend` with the trained forest and the [English Tesseract weights](https://github.com/tesseract-ocr/tessdata_fast/blob/main/eng.traineddata) under the [Apache 2.0 license](backend/app/core/tessdata/LICENSE).
+Use `frontend` as the Vercel project root and the Vite preset. Keep access to files outside the project root enabled. Leave `VITE_API_BASE_URL` unset. The Vite build runs `npm run build` and outputs `dist`. The Python function in `frontend/api/[route].py` serves `/api/health`, `/api/analyze`, `/api/review` and `/api/report`. The uv path dependency in `frontend/pyproject.toml` packages `../backend` with the trained forest and the [English Tesseract weights](https://github.com/tesseract-ocr/tessdata_fast/blob/main/eng.traineddata) under the [Apache 2.0 license](backend/app/core/tessdata/LICENSE).
 
 Check [production health](https://ml-based-bgmi-project.vercel.app/api/health) after a deployment. Expect `status=ok` and `model_source=trained`. OCR readiness may be false while the instance starts. Verify a stats image and PDF through [Check Player](https://ml-based-bgmi-project.vercel.app/#/check).
 

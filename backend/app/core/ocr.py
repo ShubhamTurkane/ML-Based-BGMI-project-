@@ -1,6 +1,7 @@
+import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -130,26 +131,75 @@ def extract_tokens(image: Image.Image) -> list[Token]:
         raw_results = engine.read(scaled)
     except Exception as exc:
         raise AppError(code="ocr_failed", message=OCR_FAILED_MESSAGE, status_code=422) from exc
-    tokens = build_tokens(raw_results, factor)
-    return join_top10_labels(sort_reading_order(tokens))
+    # Keep low-confidence boxes only for the digit-only retry. They must pass
+    # the original confidence threshold before entering the parser.
+    tokens = build_tokens(raw_results, factor, min_confidence=0.0)
+    corrected = retry_ambiguous_counts(image, tokens)
+    accepted = [t for t in corrected if t.confidence >= MIN_TOKEN_CONFIDENCE]
+    return join_top10_labels(sort_reading_order(accepted))
 
 
 def join_top10_labels(tokens: list[Token]) -> list[Token]:
-    """Keep the 10 in a split 'Top 10' label out of the parser's numeric candidates."""
-    joined: list[Token] = []
-    for token in tokens:
-        if joined and joined[-1].text.casefold() == "top" and token.text.casefold() in {"10", "10s"}:
-            previous = joined[-1]
-            height = max(previous.height, token.height)
-            gap = token.x1 - previous.x2
-            if abs(previous.cy - token.cy) <= height * 0.5 and -height * 0.5 <= gap < height * 2:
-                joined[-1] = Token(
-                    "Top 10", min(previous.confidence, token.confidence),
-                    previous.x1, min(previous.y1, token.y1), token.x2, max(previous.y2, token.y2),
-                )
+    """Combine by position even when a two-line header disrupts reading order."""
+    replacements = {}
+    consumed = set()
+    for i, top in enumerate(tokens):
+        if top.text.casefold() != "top":
+            continue
+        for j, ten in enumerate(tokens):
+            if j in consumed or ten.text.casefold() not in {"10", "10s", "id", "1o", "(0"}:
                 continue
-        joined.append(token)
-    return joined
+            height = max(top.height, ten.height)
+            if abs(top.cy - ten.cy) <= height * 0.5 and -height * 0.5 <= ten.x1 - top.x2 < height * 2:
+                replacements[i] = Token(
+                    "Top 10", min(top.confidence, ten.confidence),
+                    top.x1, min(top.y1, ten.y1), ten.x2, max(top.y2, ten.y2),
+                )
+                consumed.add(j)
+                break
+    return [replacements.get(i, token) for i, token in enumerate(tokens) if i not in consumed]
+
+
+def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Token]:
+    """Re-read digit-like words under count headers at the original resolution."""
+    labels = {"matches", "matches played", "wins", "top 10", "top id", "top10"}
+    headers = [
+        t for t in join_top10_labels(tokens)
+        if t.confidence >= MIN_TOKEN_CONFIDENCE and t.text.casefold() in labels
+    ]
+    if not headers:
+        return tokens
+    corrected = list(tokens)
+    retries = 0
+    for i, word in enumerate(tokens):
+        if retries >= 6:
+            break
+        if word.text.isdigit() and word.confidence >= MIN_TOKEN_CONFIDENCE:
+            continue
+        if not re.fullmatch(r"[0-9OoDdIlSsZz]{1,6}", word.text):
+            continue
+        if not any(
+            header.x1 <= word.cx <= header.x2
+            and 0 <= word.y1 - header.y2 <= 3 * header.height
+            for header in headers
+        ):
+            continue
+        # EasyOCR already pads its bounding boxes. Tesseract fits the ink tightly.
+        pad = round(word.height * 0.15) if get_settings().ocr_engine == "tesseract" else 0
+        box = (round(word.x1) - pad, round(word.y1) - pad,
+               round(word.x2) + pad, round(word.y2) + pad)
+        retries += 1
+        try:
+            from app.core.tesseract import read_count
+
+            with image.crop(box) as crop:
+                result = read_count(crop)
+        except (ImportError, RuntimeError, OSError):
+            # A secondary reader failure should not discard the primary scan.
+            break
+        if result:
+            corrected[i] = replace(word, text=result[0], confidence=result[1])
+    return corrected
 
 
 def extract_tokens_two_pass(
@@ -164,6 +214,8 @@ def extract_tokens_two_pass(
     if not second_pass:
         return first_pass
     rescaled = [rescale_token(token, 1.0 / scale) for token in second_pass]
+    if required_present(rescaled):
+        return rescaled
     return merge_tokens(first_pass, rescaled)
 
 
@@ -190,7 +242,9 @@ def preprocess(image: Image.Image, max_side: int) -> tuple[Image.Image, float]:
     return gray.filter(ImageFilter.SHARPEN), scale
 
 
-def build_tokens(raw_results: list[Any], factor: float) -> list[Token]:
+def build_tokens(
+    raw_results: list[Any], factor: float, min_confidence: float = MIN_TOKEN_CONFIDENCE
+) -> list[Token]:
     tokens: list[Token] = []
     for raw_result in raw_results:
         if not isinstance(raw_result, (list, tuple)) or len(raw_result) < 3:
@@ -200,7 +254,7 @@ def build_tokens(raw_results: list[Any], factor: float) -> list[Token]:
             confidence = float(raw_result[2])
         except (TypeError, ValueError):
             continue
-        if not text or confidence < MIN_TOKEN_CONFIDENCE or not has_alphanumeric(text):
+        if not text or confidence < min_confidence or not has_alphanumeric(text):
             continue
         token = polygon_token(raw_result[0], text, confidence, factor)
         if token is not None:

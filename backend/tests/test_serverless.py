@@ -20,6 +20,22 @@ def test_split_top10_label_is_joined_in_reading_order():
     ordered = ocr.sort_reading_order([ten, value, top])
     assert [t.text for t in ocr.join_top10_labels(ordered)] == ["Top 10", "72"]
     assert ocr.join_top10_labels([top, ocr.Token("10", 0.9, 515, 335, 560, 373)])[0] == top
+    played = ocr.Token("Played", 0.9, 5, 343, 60, 380)
+    labels = ocr.join_top10_labels([ten, played, top, value])
+    assert [t.text for t in labels] == ["Played", "Top 10", "72"]
+
+
+def test_only_ambiguous_counts_under_headers_are_retried(monkeypatch):
+    from app.core import tesseract
+
+    image = Image.new("RGB", (600, 300))
+    tokens = [ocr.Token("Matches", 0.95, 60, 50, 180, 84),
+              ocr.Token("oO", 0.2, 86, 123, 150, 176),
+              ocr.Token("oO", 0.9, 486, 123, 550, 176)]
+    monkeypatch.setattr(tesseract, "read_count", lambda crop: ("60", 0.96))
+    fixed = ocr.retry_ambiguous_counts(image, tokens)
+    assert [t.text for t in fixed] == ["Matches", "60", "oO"]
+    assert fixed[1].confidence == 0.96
 
 
 def test_serverless_scan_and_pdf(monkeypatch):

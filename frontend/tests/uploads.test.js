@@ -2,6 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { apiOrigin } from "../apiConfig.js";
 import { fileProblem, prepareUpload } from "../src/utils/uploads.js";
+import { buildShareText } from "../src/utils/formatters.js";
+
+test("shared stats identify the ratio on the screen and manual review", () => {
+  const result = {
+    verdict: { level: "clean", title: "NO CHEAT DETECTED" },
+    stats: { matches: 75, kd_ratio: 3.75, headshot_pct: 14.5 },
+    meta: { ratio_label: "F/D", reviewed: true },
+  };
+  const text = buildShareText(result);
+  assert.match(text, /F\/D 3\.75/);
+  assert.match(text, /reviewed manually/);
+  assert.match(text, /estimate for K\/D/);
+  assert.match(buildShareText({ ...result, meta: {} }), /K\/D 3\.75/);
+});
 
 test("production uploads never go to a visitor's loopback address", () => {
   for (const base of [undefined, "", "/api", "http://localhost:8000", "http://127.0.0.1:8000/api"]) {

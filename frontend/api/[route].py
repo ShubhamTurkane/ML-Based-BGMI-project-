@@ -1,4 +1,4 @@
-"""Serve /api/health, /api/analyze and /api/report on the Vite deployment."""
+"""Serve the health, analyze, review and report routes on the Vite deployment."""
 
 import os
 

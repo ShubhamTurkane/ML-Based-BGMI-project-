@@ -2,8 +2,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
 
-from app.schemas.analysis import AnalysisResponse
-from app.services.analysis_service import run_analysis
+from app.schemas.analysis import AnalysisResponse, ReviewRequest
+from app.services.analysis_service import run_analysis, run_review
 
 router = APIRouter()
 
@@ -16,3 +16,8 @@ async def analyze(
     perspective: Annotated[str, Form()] = "Classic (TPP)",
 ) -> AnalysisResponse:
     return await run_analysis(file, game_mode, region, perspective)
+
+
+@router.post("/review", response_model=AnalysisResponse)
+async def review(request: ReviewRequest) -> AnalysisResponse:
+    return await run_review(request)

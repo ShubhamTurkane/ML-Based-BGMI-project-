@@ -29,6 +29,8 @@ function toAppError(error) {
       code: String(error.code),
       message: error.message,
       missingFields: Array.isArray(error.missingFields) ? error.missingFields : [],
+      partialStats: error.partialStats,
+      ratioLabel: error.ratioLabel,
       status: typeof error.status === "number" ? error.status : 0,
     };
   }
@@ -177,7 +179,7 @@ export default function useAnalyze() {
   );
 
   const analyze = useCallback(
-    async (fileOverride) => {
+    async (fileOverride, review = null) => {
       const override = typeof File !== "undefined" && fileOverride instanceof File ? fileOverride : null;
       const target = override || file;
       const problem = fileProblem(target);
@@ -197,7 +199,7 @@ export default function useAnalyze() {
       setError(null);
       setResult(null);
       setProgress(0);
-      setStage("uploading");
+      setStage(review ? "analyzing" : "uploading");
       startTimer();
 
       try {
@@ -206,6 +208,7 @@ export default function useAnalyze() {
           { gameMode, region, perspective },
           {
             signal: controller.signal,
+            review,
             onUploadProgress: (event) => {
               if (requestIdRef.current !== requestId) {
                 return;
@@ -239,7 +242,9 @@ export default function useAnalyze() {
           setStage("ready");
           return null;
         }
-        setError(normalized);
+        setError(review ? {
+          ...normalized, partialStats: review.stats, ratioLabel: review.ratio_label, retryReview: true,
+        } : normalized);
         setStage("error");
         return null;
       }

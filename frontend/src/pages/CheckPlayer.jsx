@@ -119,8 +119,8 @@ export default function CheckPlayer() {
       <div className="check__grid">
         <PlayerStatsPanel
           ref={statsRef}
-          stats={result ? result.stats : null}
-          meta={result ? result.meta : null}
+          stats={result?.stats ?? analysisError?.partialStats}
+          meta={result?.meta ?? { ratio_label: analysisError?.ratioLabel }}
           file={file}
           previewUrl={previewUrl}
           perspective={perspective}
@@ -142,6 +142,7 @@ export default function CheckPlayer() {
           onShare={handleShare}
           onCheckAnother={handleCheckAnother}
           onRetry={handleRetry}
+          onReview={(review) => analyze(null, review)}
           downloading={isDownloading}
           actionError={actionError}
         />

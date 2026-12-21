@@ -21,7 +21,7 @@ from app.schemas.analysis import AppError, ErrorDetail, ErrorResponse
 
 logger = logging.getLogger("cheatcheck.api")
 
-RATE_LIMITED_PATHS = frozenset({"/api/analyze", "/api/report"})
+RATE_LIMITED_PATHS = frozenset({"/api/analyze", "/api/review", "/api/report"})
 RATE_LIMIT_WINDOW_SECONDS = 60.0
 RATE_LIMIT_PRUNE_INTERVAL_SECONDS = 60.0
 
@@ -94,7 +94,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 
 def error_response(error: AppError) -> JSONResponse:
-    detail = ErrorDetail(code=error.code, message=error.message, missing_fields=error.missing_fields)
+    detail = ErrorDetail(
+        code=error.code, message=error.message, missing_fields=error.missing_fields,
+        partial_stats=error.partial_stats, ratio_label=error.ratio_label,
+    )
     body = ErrorResponse(detail=detail)
     return JSONResponse(
         status_code=error.status_code,

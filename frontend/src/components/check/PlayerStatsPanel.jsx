@@ -135,15 +135,15 @@ function ratio(part, whole) {
   return (top / bottom) * 100;
 }
 
-function overviewTiles(stats) {
+function overviewTiles(stats, meta) {
   const source = stats || {};
   return [
     { key: "matches", label: "Matches", value: formatNumber(source.matches), accent: false },
-    { key: "kd", label: "K/D Ratio", value: formatKD(source.kd_ratio), accent: true },
+    { key: "kd", label: `${meta?.ratio_label || "K/D"} Ratio`, value: formatKD(source.kd_ratio), accent: true },
     { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 1), accent: true },
     { key: "wins", label: "Wins", value: formatNumber(source.wins), accent: false },
     { key: "top10", label: "Top 10", value: formatNumber(source.top10), accent: false },
-    { key: "damage", label: "Damage", value: formatNumber(source.damage), accent: false },
+    { key: "damage", label: "Damage", value: formatNumber(source.damage, 1), accent: false },
   ];
 }
 
@@ -160,7 +160,7 @@ function derivedTiles(stats) {
   }
   const damage = source.damage === null || source.damage === undefined ? null : Number(source.damage);
   if (damage !== null && Number.isFinite(damage)) {
-    tiles.push({ key: "damage-average", label: "Avg damage", value: formatNumber(damage), accent: false });
+    tiles.push({ key: "damage-average", label: "Avg damage", value: formatNumber(damage, 1), accent: false });
   }
   return tiles;
 }
@@ -179,12 +179,14 @@ function statisticRows(stats, meta) {
   }
   return [
     { key: "matches", label: "Matches", value: formatNumber(source.matches) },
-    { key: "kd", label: "K/D ratio", value: formatNumber(source.kd_ratio, 2) },
+    { key: "kd", label: `${meta?.ratio_label || "K/D"} ratio`, value: formatNumber(source.kd_ratio, 2) },
     { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 1) },
     { key: "wins", label: "Wins", value: formatNumber(source.wins) },
     { key: "top10", label: "Top 10", value: formatNumber(source.top10) },
-    { key: "damage", label: "Damage", value: formatNumber(source.damage) },
-    { key: "ocr", label: "OCR confidence", value: confidence },
+    { key: "damage", label: "Damage", value: formatNumber(source.damage, 1) },
+    meta?.reviewed
+      ? { key: "source", label: "Stats source", value: "Manually reviewed" }
+      : { key: "ocr", label: "OCR confidence", value: confidence },
     { key: "imputed", label: "Imputed fields", value: imputed },
   ];
 }
@@ -317,12 +319,14 @@ const PlayerStatsPanel = forwardRef(function PlayerStatsPanel(
   } else if (tab === "statistics") {
     content = <StatTable rows={statisticRows(stats, meta)} />;
   } else {
-    content = <Tiles items={overviewTiles(stats)} />;
+    content = <Tiles items={overviewTiles(stats, meta)} />;
   }
 
   let label = "Analyze";
   if (loading) {
     label = "Analyzing...";
+  } else if (stage === "error" && hasResult) {
+    label = "Scan again";
   } else if (hasResult) {
     label = "Analyze again";
   }

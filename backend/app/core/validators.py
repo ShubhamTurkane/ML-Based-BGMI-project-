@@ -5,7 +5,7 @@ from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 from app.config import get_settings
-from app.schemas.analysis import AppError
+from app.schemas.analysis import AppError, RatioLabel
 
 register_heif_opener()
 Image.init()
@@ -152,7 +152,7 @@ def check_not_greater(
     return [f"{field_name} is not consistent with {reference_field} and was ignored"]
 
 
-def ensure_sufficient(stats: dict[str, float | None]) -> None:
+def ensure_sufficient(stats: dict[str, float | None], ratio_label: RatioLabel = "K/D") -> None:
     missing = [field_name for field_name in REQUIRED_FIELDS if stats.get(field_name) is None]
     if missing:
         raise AppError(
@@ -160,4 +160,6 @@ def ensure_sufficient(stats: dict[str, float | None]) -> None:
             message="Required stats could not be read from the screenshot.",
             status_code=422,
             missing_fields=missing,
+            partial_stats={key: value for key, value in stats.items() if value is not None},
+            ratio_label=ratio_label,
         )

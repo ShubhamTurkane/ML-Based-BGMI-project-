@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from app.core.ocr import Token
+from app.schemas.analysis import RatioLabel
 
 FUZZY_RATIO = 0.85
 SAME_ROW_OVERLAP_RATIO = 0.5
@@ -13,6 +14,8 @@ VALUE_RADIUS_FACTOR = 4.0
 ALIGNMENT_TOLERANCE_FACTOR = 0.6
 HISTORY_MIN_VALUES = 7
 FIELD_ORDER = ("matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage")
+# OCR can read the slash in the condensed BGMI font as I, 1 or Z.
+FD_LABEL = re.compile(r"^f\s*[/\\.|iz1]?\s*d\.?(?:\s*ratio)?$")
 
 LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "matches": (
@@ -59,10 +62,10 @@ LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "top10": (
         "top 10",
         "top10",
+        "top id",
         "top 10s",
         "top tens",
         "top 10 finishes",
-        "top 10 rate",
     ),
     "damage": (
         "damage",
@@ -83,7 +86,8 @@ LABEL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"^(total\s+)?games?(\s+played)?$"),
     ),
     "kd_ratio": (
-        re.compile(r"^k\s*[./]?\s*d\.?(\s+ratio)?$"),
+        re.compile(r"^k\s*[/\\.|iz1]?\s*d\.?(\s*ratio)?$"),
+        FD_LABEL,
         re.compile(r"^kills?\s*[./-]\s*deaths?(\s+ratio)?$"),
         re.compile(r"^k/d\s+avg$"),
     ),
@@ -123,6 +127,7 @@ class ParsedStats:
     damage: float | None = None
     kd_history: list[float] | None = None
     mean_confidence: float = 0.0
+    ratio_label: RatioLabel = "K/D"
 
 
 @dataclass(frozen=True)
@@ -163,6 +168,18 @@ def match_field_exact(
         for index, token in enumerate(tokens)
         if index not in consumed and is_exact_label(token, field_name)
     ]
+    if field_name == "matches":
+        # A standalone "Match" can be the last word of "Highest Damage in a Match".
+        plural = [i for i in label_indices if normalize_label(tokens[i].text) != "match"]
+        label_indices = plural or [
+            i for i in label_indices
+            if not any("damage" in t.text.casefold() and within_horizontal_span(t, tokens[i])
+                       and 0 < tokens[i].cy - t.cy < 2 * tokens[i].height for t in tokens)
+        ]
+    if field_name == "kd_ratio":
+        label_indices.sort(key=lambda i: bool(FD_LABEL.fullmatch(normalize_label(tokens[i].text))))
+        if label_indices and FD_LABEL.fullmatch(normalize_label(tokens[label_indices[0]].text)):
+            parsed.ratio_label = "F/D"
     associate_value(parsed, tokens, field_name, label_indices, consumed, used_confidences)
 
 
@@ -176,7 +193,7 @@ def match_field_fuzzy(
     best_index: int | None = None
     best_ratio = 0.0
     for index, token in enumerate(tokens):
-        if index in consumed or not has_letter(token.text):
+        if index in consumed or not has_letter(token.text) or is_exact_label(token, field_name):
             continue
         ratio = label_similarity(token, field_name)
         if ratio >= FUZZY_RATIO and ratio > best_ratio:
@@ -205,6 +222,38 @@ def label_similarity(token: Token, field_name: str) -> float:
     return max(SequenceMatcher(None, normalized, synonym).ratio() for synonym in synonyms)
 
 
+def verify_fd_decimal(
+    tokens: list[Token],
+    label: Token,
+    matches: float | None,
+    candidates: list[tuple[int, Token, NumberValue]],
+) -> list[tuple[int, Token, NumberValue]]:
+    """Restore a lost separator only if two independent count tiles confirm all digits."""
+    if not matches or matches < 1:
+        return candidates
+    # Use the Finishes column next to F/D, never the separate Most Finishes row.
+    finishes = [
+        t for t in tokens if normalize_label(t.text) == "finishes" and same_row(t, label)
+    ]
+    if len(finishes) != 1:
+        return candidates
+    counts = [c for c in candidates if not c[2].has_decimal and c[2].value >= 0]
+    position = nearest_below_in_span(counts, finishes[0])
+    ratio_position = nearest_below_in_span(candidates, label)
+    if position is None or ratio_position is None:
+        return candidates
+    _, count_token, count = counts[position]
+    index, ratio_token, ratio = candidates[ratio_position]
+    if ratio.has_decimal or not same_row(count_token, ratio_token) or count_token == ratio_token:
+        return candidates
+    expected = f"{count.value / matches:.2f}"
+    if ratio_token.text != expected.replace(".", ""):
+        return candidates
+    restored = list(candidates)
+    restored[ratio_position] = (index, ratio_token, NumberValue(float(expected), False, True, True))
+    return restored
+
+
 def associate_value(
     parsed: ParsedStats,
     tokens: list[Token],
@@ -216,6 +265,17 @@ def associate_value(
     for label_index in label_indices:
         label = tokens[label_index]
         candidates = numeric_candidates(tokens, consumed | {label_index})
+        if field_name in {"matches", "wins", "top10", "kd_ratio"}:
+            candidates = [c for c in candidates if not c[2].is_percent]
+        if field_name in {"matches", "wins", "top10"}:
+            candidates = [c for c in candidates if c[2].value.is_integer()]
+        if field_name == "kd_ratio":
+            if FD_LABEL.fullmatch(normalize_label(label.text)):
+                candidates = verify_fd_decimal(tokens, label, parsed.matches, candidates)
+            candidates = [c for c in candidates if 0 <= c[2].value <= 100]
+        if field_name == "headshot_pct" and normalize_label(label.text) == "headshots":
+            # The separate Headshots tile is a count, not the Headshot Rate.
+            candidates = [c for c in candidates if c[2].is_percent]
         position = find_value_position(candidates, label)
         if position is None:
             continue
@@ -225,6 +285,8 @@ def associate_value(
         used_confidences.append(label.confidence)
         used_confidences.append(value_token.confidence)
         assign_value(parsed, field_name, number)
+        if field_name == "kd_ratio" and FD_LABEL.fullmatch(normalize_label(label.text)):
+            parsed.ratio_label = "F/D"
         return
 
 

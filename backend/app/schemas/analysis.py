@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 GameMode = Literal["Solo", "Duo", "Squad"]
 Region = Literal["Asia", "Europe", "North America", "South America", "Middle East"]
 Perspective = Literal["Classic (TPP)", "Classic (FPP)"]
+RatioLabel = Literal["K/D", "F/D"]
 ModelSource = Literal["trained", "heuristic"]
 VerdictLevel = Literal["cheat", "suspicious", "clean", "insufficient"]
 VerdictLabel = Literal["AIMBOT", "RECOIL SCRIPT", "WALLHACK", "NONE"]
@@ -36,6 +37,8 @@ class AppError(Exception):
         status_code: int,
         missing_fields: list[str] | None = None,
         headers: dict[str, str] | None = None,
+        partial_stats: dict[str, float | int | None] | None = None,
+        ratio_label: RatioLabel | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -43,6 +46,8 @@ class AppError(Exception):
         self.status_code = status_code
         self.missing_fields = missing_fields
         self.headers = headers
+        self.partial_stats = partial_stats
+        self.ratio_label = ratio_label
 
 
 class Meta(BaseModel):
@@ -54,12 +59,14 @@ class Meta(BaseModel):
     model_source: ModelSource
     low_sample: bool
     imputed_fields: list[str] = Field(default_factory=list)
-    ocr_mean_confidence: float
+    ocr_mean_confidence: float | None
+    ratio_label: RatioLabel = "K/D"
+    reviewed: bool = False
 
     @field_validator("ocr_mean_confidence", mode="after")
     @classmethod
-    def clamp_confidence_ratio(cls, value: float) -> float:
-        return min(1.0, max(0.0, value))
+    def clamp_confidence_ratio(cls, value: float | None) -> float | None:
+        return None if value is None else min(1.0, max(0.0, value))
 
 
 class Stats(BaseModel):
@@ -70,7 +77,29 @@ class Stats(BaseModel):
     headshot_pct: float
     wins: int | None = None
     top10: int | None = None
-    damage: int | None = None
+    damage: float | None = None
+
+
+class ReviewedStats(Stats):
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+
+    matches: int = Field(ge=1, le=200000)
+    kd_ratio: float = Field(ge=0, le=100)
+    headshot_pct: float = Field(ge=0, le=100)
+    wins: int | None = Field(default=None, ge=0)
+    top10: int | None = Field(default=None, ge=0)
+    damage: float | None = Field(default=None, ge=0)
+
+
+class ReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stats: ReviewedStats
+    ratio_label: RatioLabel
+    filename: str = Field(default="screenshot", max_length=255)
+    game_mode: GameMode = "Squad"
+    region: Region = "Asia"
+    perspective: Perspective = "Classic (TPP)"
 
 
 class RadarPoint(BaseModel):
@@ -192,6 +221,8 @@ class ErrorDetail(BaseModel):
     code: ErrorCode
     message: str
     missing_fields: list[str] | None = None
+    partial_stats: dict[str, float | int | None] | None = None
+    ratio_label: RatioLabel | None = None
 
 
 class ErrorResponse(BaseModel):

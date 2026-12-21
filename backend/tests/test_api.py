@@ -53,6 +53,8 @@ META_KEYS = {
     "low_sample",
     "imputed_fields",
     "ocr_mean_confidence",
+    "reviewed",
+    "ratio_label",
 }
 STATS_KEYS = {"matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage"}
 RADAR_KEYS = ["headshot_rate", "reaction_time", "recoil_control", "kd_spike", "damage_match"]
@@ -623,6 +625,45 @@ def test_missing_kd_reports_insufficient_stats(
     detail = error_detail(response)
     assert detail["code"] == "insufficient_stats"
     assert "kd_ratio" in detail["missing_fields"]
+    assert detail["partial_stats"]["matches"] == 284
+    assert "kd_ratio" not in detail["partial_stats"]
+    review = {"stats": {**detail["partial_stats"], "kd_ratio": 3.48}, "ratio_label": "F/D"}
+    response = client.post("/api/review", json=review)
+    assert response.status_code == 200
+    result = response.json()
+    assert_contract_shape(result)
+    assert result["meta"]["reviewed"] is True
+    assert result["meta"]["ocr_mean_confidence"] is None
+    assert result["meta"]["ratio_label"] == "F/D"
+    assert result["stats"] == review["stats"]
+    assert client.post("/api/report", json=result).content.startswith(b"%PDF")
+
+
+@pytest.mark.parametrize("bad", [
+    {"matches": 0}, {"matches": 1.5}, {"wins": 81}, {"kd_ratio": -1},
+    {"top10": 85}, {"headshot_pct": 101}, {"damage": -1}, {"matches": True},
+])
+def test_review_rejects_invalid_stats(client: TestClient, bad: dict) -> None:
+    stats = {"matches": 80, "kd_ratio": 3.48, "headshot_pct": 0.5, **bad}
+    response = client.post("/api/review", json={"stats": stats, "ratio_label": "K/D"})
+    assert response.status_code == 422
+    assert error_detail(response)["code"] == "invalid_request"
+
+
+def test_fd_analysis_preserves_label_and_fractional_damage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_tokens(monkeypatch, stats_tokens([
+        ("Matches Played", "123"), ("F/D Ratio", "3.75"), ("Headshot Rate", "12.8%"),
+        ("AVG Damage", "644.7"),
+    ]))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 200
+    result = response.json()
+    assert result["meta"]["ratio_label"] == "F/D"
+    assert result["meta"]["reviewed"] is False
+    assert result["stats"]["kd_ratio"] == 3.75
+    assert result["stats"]["damage"] == 644.7
 
 
 def test_no_readable_text_reports_every_missing_field(

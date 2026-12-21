@@ -69,7 +69,11 @@ async function normalizeError(error) {
         typeof detail.message === "string" && detail.message
           ? detail.message
           : STATUS_MESSAGES[status] || FALLBACK_MESSAGE;
-      return buildError(detail.code, message, missing, status);
+      return {
+        ...buildError(detail.code, message, missing, status),
+        partialStats: detail.partial_stats,
+        ratioLabel: detail.ratio_label,
+      };
     }
     return buildError(
       STATUS_CODES[status] || "internal_error",
@@ -96,20 +100,22 @@ http.interceptors.response.use(
 
 export async function analyzeImage(file, options = {}, request = {}) {
   const { gameMode, region, perspective } = options;
-  const { signal, onUploadProgress } = request;
-  const body = new FormData();
-  const upload = await prepareUpload(file, !__API_ORIGIN__ && import.meta.env.PROD);
-  body.append("file", upload, upload.name);
-  if (gameMode) {
-    body.append("game_mode", gameMode);
+  const { signal, onUploadProgress, review } = request;
+  const fields = { game_mode: gameMode, region, perspective };
+  let response;
+  if (review) {
+    response = await http.post("/api/review", {
+      ...fields, ...review, filename: file.name,
+    }, { signal });
+  } else {
+    const body = new FormData();
+    const upload = await prepareUpload(file, !__API_ORIGIN__ && import.meta.env.PROD);
+    body.append("file", upload, upload.name);
+    for (const [name, value] of Object.entries(fields)) {
+      if (value) body.append(name, value);
+    }
+    response = await http.post("/api/analyze", body, { signal, onUploadProgress });
   }
-  if (region) {
-    body.append("region", region);
-  }
-  if (perspective) {
-    body.append("perspective", perspective);
-  }
-  const response = await http.post("/api/analyze", body, { signal, onUploadProgress });
   if (!response.data?.analysis_id || !response.data?.verdict) {
     throw buildError("internal_error", STATUS_MESSAGES[404], [], response.status);
   }

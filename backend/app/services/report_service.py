@@ -280,8 +280,8 @@ def _meta_table(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) -
         ("Game mode", meta.game_mode, "Region", meta.region),
         ("Perspective", meta.perspective, "Model", source),
         (
-            "OCR confidence",
-            _fraction_percent(meta.ocr_mean_confidence),
+            "Stats source" if meta.reviewed else "OCR confidence",
+            "Manually reviewed" if meta.reviewed else _fraction_percent(meta.ocr_mean_confidence),
             "Low sample",
             "Yes" if meta.low_sample else "No",
         ),
@@ -429,11 +429,11 @@ def _stats_table(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
     stats = analysis.stats
     columns: list[tuple[str, str]] = [
         ("Matches", _fmt_number(stats.matches, 0)),
-        ("K/D Ratio", _fmt_number(stats.kd_ratio, 2)),
+        (f"{analysis.meta.ratio_label} Ratio", _fmt_number(stats.kd_ratio, 2)),
         ("Headshot %", _with_suffix(_fmt_number(stats.headshot_pct, 1), "%")),
         ("Wins", _fmt_number(stats.wins, 0)),
         ("Top 10", _fmt_number(stats.top10, 0)),
-        ("Damage", _fmt_number(stats.damage, 0)),
+        ("Damage", _fmt_number(stats.damage, 1)),
     ]
     header = [Paragraph(_safe(name), styles["head_center"]) for name, _ in columns]
     values = [Paragraph(_safe(text), styles["stat_value"]) for _, text in columns]
@@ -596,7 +596,10 @@ def _build_story(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
                 [_probability_drawing(analysis.probabilities.model_dump(), CONTENT_WIDTH)],
             )
         )
-    story.append(_section("Player stats", styles, [_stats_table(analysis, styles)]))
+    stats_content = [_stats_table(analysis, styles)]
+    if analysis.meta.ratio_label == "F/D":
+        stats_content.append(Paragraph("The model uses F/D as an estimate for K/D.", styles["note"]))
+    story.append(_section("Player stats", styles, stats_content))
     if not insufficient:
         comparison, any_estimated = _comparison_table(analysis, styles)
         if comparison is not None:

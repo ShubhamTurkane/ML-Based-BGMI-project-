@@ -10,6 +10,21 @@ from tesserocr import PSM, RIL, PyTessBaseAPI
 DATA_DIR = Path(__file__).with_name("tessdata")
 
 
+def read_count(image: Image.Image) -> tuple[str, float] | None:
+    """Use digit-only recognition for a single ambiguous count, never a ratio."""
+    gray = image.convert("L")
+    if ImageStat.Stat(gray).mean[0] < 128:
+        gray = ImageOps.invert(gray)
+    with PyTessBaseAPI(path=str(DATA_DIR), lang="eng", psm=PSM.SINGLE_LINE) as api:
+        api.SetVariable("tessedit_char_whitelist", "0123456789")
+        api.SetImage(gray)
+        text = api.GetUTF8Text().strip()
+        confidence = api.MeanTextConf() / 100
+        if text.isdigit() and confidence >= 0.7:
+            return text, confidence
+    return None
+
+
 class TesseractReader:
     def __init__(self) -> None:
         # Validate the bundled weights at warmup. Each scan owns its own native

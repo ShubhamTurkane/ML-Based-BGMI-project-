@@ -1,6 +1,7 @@
 import { useId } from "react";
 import Button from "../common/Button.jsx";
 import Panel from "../common/Panel.jsx";
+import StatsReview from "./StatsReview.jsx";
 import BehaviorRadar from "./charts/BehaviorRadar.jsx";
 import KDTrendChart from "./charts/KDTrendChart.jsx";
 import PlayerVsNormal from "./charts/PlayerVsNormal.jsx";
@@ -9,17 +10,7 @@ import WhyWeThinkSo from "./verdict/WhyWeThinkSo.jsx";
 import ActionButtons from "./verdict/ActionButtons.jsx";
 import { formatSeconds } from "../../utils/formatters.js";
 
-const FIELD_LABELS = {
-  matches: "Matches",
-  kd_ratio: "K/D ratio",
-  headshot_pct: "Headshot %",
-  wins: "Wins",
-  top10: "Top 10",
-  damage: "Damage",
-};
-
 const ERROR_TITLES = {
-  insufficient_stats: "Not enough stats found",
   ocr_failed: "Could not read the screenshot",
   invalid_image: "Image problem",
   blank_image: "That image is blank",
@@ -33,7 +24,6 @@ const ERROR_TITLES = {
 const SCREENSHOT_TIP = "Use a sharp, uncropped screenshot of the full stats screen.";
 
 const ERROR_TIPS = {
-  insufficient_stats: SCREENSHOT_TIP,
   ocr_failed: SCREENSHOT_TIP,
   invalid_image: "Make sure the file is a real screenshot and not damaged.",
   blank_image: "Make sure the file is a real screenshot and not damaged.",
@@ -141,8 +131,6 @@ function LoadingState({ stage }) {
 }
 
 function ErrorState({ error, onRetry }) {
-  const missing = Array.isArray(error.missingFields) ? error.missingFields : [];
-  const showMissing = error.code === "insufficient_stats" && missing.length > 0;
   const tip = ERROR_TIPS[error.code];
 
   return (
@@ -153,18 +141,6 @@ function ErrorState({ error, onRetry }) {
       <div className="fail__content">
         <h3 className="fail__title">{ERROR_TITLES[error.code] || "Analysis failed"}</h3>
         <p className="fail__message">{error.message}</p>
-        {showMissing ? (
-          <div className="fail__missing">
-            <p className="fail__missing-label">Could not find:</p>
-            <ul className="fail__chips">
-              {missing.map((field) => (
-                <li key={field} className="fail__chip">
-                  {FIELD_LABELS[field] || field}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
         {tip ? <p className="fail__tip">{tip}</p> : null}
         <Button variant="primary" icon={<UploadIcon />} onClick={onRetry}>
           Try another screenshot
@@ -177,6 +153,8 @@ function ErrorState({ error, onRetry }) {
 function noticesFor(result) {
   const meta = result.meta || {};
   const notices = [];
+  if (meta.reviewed) notices.push("These stats were reviewed manually.");
+  if (meta.ratio_label === "F/D") notices.push("The model uses F/D as an estimate for K/D.");
   if (result.verdict?.level !== "insufficient") {
     notices.push(meta.model_source === "trained"
       ? "This model was trained on simulated stats. A screenshot alone cannot establish cheating."
@@ -184,7 +162,7 @@ function noticesFor(result) {
   }
   if (Array.isArray(meta.imputed_fields) && meta.imputed_fields.length > 0) {
     const names = meta.imputed_fields.map((field) => IMPUTED_LABELS[field] || field).join(", ");
-    notices.push(`Not found in the screenshot: ${names}. Typical values were used instead.`);
+    notices.push(`The model used typical values for missing fields (${names}).`);
   }
   return notices;
 }
@@ -263,6 +241,7 @@ export default function AnalysisPanel({
   onShare,
   onCheckAnother,
   onRetry,
+  onReview,
   downloading = false,
   actionError = null,
 }) {
@@ -289,6 +268,8 @@ export default function AnalysisPanel({
   let content;
   if (busy) {
     content = <LoadingState stage={stage} />;
+  } else if (failed && (error.code === "insufficient_stats" || error.retryReview)) {
+    content = <StatsReview error={error} onReview={onReview} onRetry={onRetry} />;
   } else if (failed) {
     content = <ErrorState error={error} onRetry={onRetry} />;
   } else if (result) {
