@@ -19,6 +19,7 @@
   ],
   "trained_at": "2026-11-08T13:57:00.391223+00:00",
   "rows": 3000,
+  "kd_20_to_40_low_headshot_rows": 0,
   "rows_dropped": 0,
   "rows_skipped": 0,
   "optional_values_cleared": 0,

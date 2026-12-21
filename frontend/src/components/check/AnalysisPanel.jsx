@@ -26,8 +26,8 @@ const ERROR_TITLES = {
   invalid_file_type: "Unsupported file",
   file_too_large: "File too large",
   rate_limited: "Slow down a little",
-  timeout: "Connection problem",
-  network_error: "Connection problem",
+  timeout: "Analysis timed out",
+  network_error: "Server unreachable",
 };
 
 const SCREENSHOT_TIP = "Use a sharp, uncropped screenshot of the full stats screen.";
@@ -177,6 +177,11 @@ function ErrorState({ error, onRetry }) {
 function noticesFor(result) {
   const meta = result.meta || {};
   const notices = [];
+  if (result.verdict?.level !== "insufficient") {
+    notices.push(meta.model_source === "trained"
+      ? "This model was trained on simulated stats. A screenshot alone cannot establish cheating."
+      : "The trained model is unavailable. This estimate uses simplified rules.");
+  }
   if (Array.isArray(meta.imputed_fields) && meta.imputed_fields.length > 0) {
     const names = meta.imputed_fields.map((field) => IMPUTED_LABELS[field] || field).join(", ");
     notices.push(`Not found in the screenshot: ${names}. Typical values were used instead.`);
@@ -241,7 +246,7 @@ function announcementFor({ stage, result, error, actionError }) {
   if (result && result.verdict) {
     const { verdict } = result;
     if (verdict.level === "insufficient") {
-      return "Analysis complete. Not enough matches for a reliable check. More data is needed.";
+      return `Analysis complete. ${result.reasons?.[0]?.text || "More data is needed."}`;
     }
     const headline = verdict.level === "clean" ? verdict.title : `${verdict.title}: ${verdict.label}`;
     return `Analysis complete. ${headline}, ${Math.round(verdict.confidence)} percent confidence.`;

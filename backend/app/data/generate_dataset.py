@@ -545,6 +545,8 @@ def parse_frame(raw: pd.DataFrame, damage_mode: str, mode: str) -> tuple[pd.Data
     if mode == "edge":
         limit = CONFIG["edge_matches_max"]
         rules.append((f"matches: above {limit} in an edge-case file", matches > limit))
+    else:
+        rules.append(("R4: matches below 20", matches < CONFIG["matches_min"]))
     kd = num("kd_ratio", False)
     rules.append(("kd_ratio: outside 0..100", kd.notna() & ((kd < 0) | (kd > CONFIG["kd_max"]))))
     rules.append(("kd_ratio: more than 2 decimals", decimals(kd, 2)))
@@ -577,17 +579,21 @@ def parse_frame(raw: pd.DataFrame, damage_mode: str, mode: str) -> tuple[pd.Data
 
 
 def expert_rules(frame: pd.DataFrame) -> list[tuple[str, pd.Series]]:
-    matches, kd, hs = frame["matches"], frame["kd_ratio"], frame["headshot_pct"]
+    # These are assumptions of the simulator. Independently reviewed labels
+    # must be able to contradict them, including skilled high-headshot players.
+    kd, hs = frame["kd_ratio"], frame["headshot_pct"]
     none = (frame[list(LABELS)] == 0).all(axis=1)
     aim = frame["aimbot"] == 1
-    return [
-        ("R4: matches below 20", matches < CONFIG["matches_min"]),
+    rules = [
         ("R1: headshot_pct above 20 with all labels 0", (hs > 20.0) & none),
         ("R3: kd_ratio of 40 or more with all labels 0", (kd >= CONFIG["kd_zone_high"]) & none),
         ("all labels 0 with headshot_pct above 20 or kd_ratio above 20", none & ((hs > 20.0) | (kd > 20.0))),
         ("R5: kd_ratio from 20 to 40 with headshot_pct 20 or less", (kd >= CONFIG["kd_zone_low"]) & (kd < CONFIG["kd_zone_high"]) & (hs <= 20.0)),
         ("R1: headshot_pct above 20 without aimbot=1", (hs > 20.0) & ~aim),
     ]
+    if "profile" in frame:
+        return [(message, mask & frame["profile"].ne("real")) for message, mask in rules]
+    return rules
 
 
 def describe(message: str, mask: pd.Series) -> str:
@@ -622,9 +628,9 @@ def check_file(
     errors += [describe(m, k) for m, k in rules if k.any()]
     bucket = errors if strict else warnings
     bucket += [describe(m, k) for m, k in expert if k.any()]
-    dup = raw[list(REQUIRED)].duplicated()
+    dup = typed[list(CORE + OPTIONAL)].duplicated()
     if dup.any():
-        errors.append(describe("duplicate rows", dup))
+        errors.append(describe("duplicate rows or conflicting labels for identical stats", dup))
     if "player_id" in raw.columns:
         ids = raw["player_id"].str.strip()
         bad_ids = (ids == "") | ids.duplicated()
@@ -752,11 +758,17 @@ def merge_real(generated: pd.DataFrame, path: Path, damage_mode: str) -> pd.Data
     if duplicated or missing:
         raise ValueError(f"merge file problems: duplicate={duplicated} missing={missing}")
     typed, rules = parse_frame(raw, damage_mode, "train")
-    rules = rules + expert_rules(typed) + [("duplicate row", raw[list(REQUIRED)].duplicated())]
+    rules.append(("duplicate row", typed[list(REQUIRED)].duplicated()))
     bad = pd.Series(False, index=typed.index)
     for _, mask in rules:
         bad = bad | mask
-    kept = typed.loc[~bad, list(REQUIRED)].copy()
+    kept = typed.loc[~bad].copy()
+    if "player_id" in kept:
+        ids = kept["player_id"].str.strip()
+        if (ids == "").any() or ids.duplicated().any():
+            raise ValueError("Use one reviewed row per player and a unique, nonempty player_id")
+    if kept.duplicated(subset=list(CORE + OPTIONAL)).any():
+        raise ValueError("Conflicting labels for identical real stats. Review the source before merging.")
     print(f"merge: dropped {int(bad.sum())} of {len(raw)} real rows, kept {len(kept)}")
     for message, mask in rules:
         if mask.any():
@@ -766,9 +778,9 @@ def merge_real(generated: pd.DataFrame, path: Path, damage_mode: str) -> pd.Data
     kept = kept[list(COLUMNS)]
     combined = pd.concat([generated, kept], ignore_index=True)
     before = len(combined)
-    combined = combined.drop_duplicates(subset=list(REQUIRED), keep="first").reset_index(drop=True)
+    combined = combined.drop_duplicates(subset=list(CORE + OPTIONAL), keep="last").reset_index(drop=True)
     if len(combined) != before:
-        print(f"merge: removed {before - len(combined)} real rows duplicating generated rows")
+        print(f"merge: replaced {before - len(combined)} simulated rows with reviewed rows")
     return combined
 
 

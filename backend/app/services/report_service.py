@@ -37,7 +37,7 @@ FOOTER_RULE_Y = 15 * mm
 FOOTER_TEXT_Y = 10 * mm
 
 REPORT_TITLE = "CheatCheck-BGMI Fair-Play Report"
-DISCLAIMER = "Indicative result based on stats patterns, not proof."
+DISCLAIMER = "Screening estimate only. Screenshot statistics cannot establish cheating."
 ESTIMATE_NOTE = (
     "* Estimated from other stats. Reaction time and recoil control "
     "cannot be read from a stats screenshot."
@@ -335,8 +335,8 @@ def _verdict_block(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]
             Paragraph(_safe(verdict.title), styles["verdict_label"]),
         ]
         right: list[Flowable] = [
-            Paragraph("MATCHES NEEDED", styles["verdict_caption"]),
-            Paragraph(f"{minimum}+", styles["verdict_confidence"]),
+            Paragraph("MATCHES NEEDED" if analysis.meta.low_sample else "TRAINING COVERAGE", styles["verdict_caption"]),
+            Paragraph(f"{minimum}+" if analysis.meta.low_sample else "No examples", styles["verdict_confidence"]),
         ]
     else:
         left = [

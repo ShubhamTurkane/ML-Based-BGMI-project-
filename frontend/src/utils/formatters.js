@@ -161,6 +161,10 @@ export function buildShareText(result) {
   lines.push("CheatCheck-BGMI result");
 
   const { verdict } = result;
+  if (verdict.level === "insufficient") {
+    lines.push(verdict.title, result.reasons?.[0]?.text || "No verdict was issued.");
+    return lines.join("\n");
+  }
   const headline =
     verdict.level === "clean"
       ? verdict.title
@@ -186,6 +190,6 @@ export function buildShareText(result) {
   ].join(" | ");
   lines.push(statLine);
 
-  lines.push("Indicative result based on stats patterns, not proof.");
+  lines.push("Screening estimate only. Screenshot statistics cannot establish cheating.");
   return lines.join("\n");
 }

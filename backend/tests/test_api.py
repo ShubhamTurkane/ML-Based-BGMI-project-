@@ -660,6 +660,22 @@ def test_low_sample_returns_need_more_data(client: TestClient, monkeypatch: pyte
     assert body["reasons"] and body["reasons"][0]["key"] == "low_sample"
 
 
+@pytest.mark.parametrize("kd,hs,abstain", [("20.00", "20%", True), ("39.99", "15%", True),
+                                            ("40.00", "20%", False), ("25.00", "21%", False)])
+def test_unrepresented_stats_do_not_get_a_verdict(make_client, monkeypatch, kd, hs, abstain):
+    client = make_client(MODEL_PATH="app/ml/artifacts/model.joblib")
+    use_tokens(monkeypatch, stats_tokens([("Matches", "200"), ("K/D Ratio", kd), ("Headshot %", hs)]))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 200
+    result = response.json()
+    assert result["meta"]["model_source"] == "trained"
+    assert result["meta"]["low_sample"] is False
+    assert (result["verdict"]["level"] == "insufficient") == abstain
+    if abstain:
+        assert result["reasons"][0]["key"] == "training_gap"
+        assert client.post("/api/report", json=result).content.startswith(b"%PDF")
+
+
 def test_seven_day_history_becomes_kd_trend(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

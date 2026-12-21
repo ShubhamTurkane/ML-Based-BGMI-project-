@@ -111,7 +111,7 @@ export default function CheckPlayer() {
           </span>
           Check Player
         </h1>
-        <p className="check__subtitle">Upload a stats screenshot and let AI find out who is cheating.</p>
+        <p className="check__subtitle">Upload a BGMI stats screenshot to check for unusual patterns.</p>
       </header>
 
       <StepTracker currentStep={currentStep} />

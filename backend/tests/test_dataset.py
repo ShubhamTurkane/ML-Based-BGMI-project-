@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from app.data import generate_dataset as gd
+from app.ml.train import TrainingDataError, prepare_frame
 
 LABELS = list(gd.LABELS)
 OPTIONAL = list(gd.OPTIONAL)
@@ -333,27 +334,30 @@ def test_merge_keeps_only_valid_real_rows(frame: pd.DataFrame, tmp_path: Path, c
     good = {"matches": 300, "kd_ratio": 2.5, "headshot_pct": 9.5, "wins": 12, "top10": 80, "damage": 410, "aimbot": 0, "recoil_script": 0, "wallhack": 0}
     cheater = {"matches": 150, "kd_ratio": 3.0, "headshot_pct": 33.5, "wins": 5, "top10": 40, "damage": 520, "aimbot": 1, "recoil_script": 0, "wallhack": 0}
     blank_optional = {"matches": 90, "kd_ratio": 1.1, "headshot_pct": 4.0, "wins": None, "top10": None, "damage": None, "aimbot": 0, "recoil_script": 0, "wallhack": 0}
-    bad_rows = [
-        {**good, "matches": 12},
+    counterexamples = [
         {**good, "headshot_pct": 25.0},
         {**good, "kd_ratio": 45.0},
         {**good, "kd_ratio": 30.0},
+    ]
+    bad_rows = [
+        {**good, "matches": 12},
         {**good, "wins": 100, "top10": 50},
         {**good, "aimbot": 3},
         {**good, "kd_ratio": 2.555},
     ]
-    real = pd.DataFrame([good, cheater, blank_optional, good] + bad_rows, columns=columns)
+    real = pd.DataFrame([good, cheater, blank_optional, good] + counterexamples + bad_rows, columns=columns)
     real_path = tmp_path / "real.csv"
     real.to_csv(real_path, index=False)
     out = tmp_path / "merged.csv"
     assert generate_file(out, extra=["--merge", str(real_path)]) == 0
     printed = capsys.readouterr().out
-    assert "dropped 8 of 11 real rows, kept 3" in printed
+    assert "dropped 5 of 11 real rows, kept 6" in printed
     merged = pd.read_csv(out)
     real_rows = merged[merged["profile"] == "real"]
-    assert len(real_rows) == 3
+    assert len(real_rows) == 6
+    assert (real_rows.loc[real_rows.headshot_pct == 25.0, "aimbot"].tolist() == [0])
     assert real_rows["player_id"].str.startswith("R").all()
-    assert len(merged) == 603
+    assert len(merged) == 606
     assert run(["--check", str(out), "--damage-mode", "average"]) == 0
 
 
@@ -364,6 +368,38 @@ def test_label_noise_flips_labels_but_keeps_binary(tmp_path: Path) -> None:
     for name in LABELS:
         assert set(df[name].unique()) <= {0, 1}
     assert (none_mask(df) != df["profile"].isin(LEGIT_PROFILES)).any()
+
+
+def test_merge_prevents_leakage_and_keeps_reviewed_label(frame, tmp_path):
+    path = tmp_path / "reviewed.csv"
+    reviewed = frame.head(1).copy()
+    reviewed["aimbot"] = 1 - reviewed["aimbot"]
+    reviewed.to_csv(path, index=False)
+    result = gd.merge_real(frame, path, "average")
+    assert len(result) == len(frame)
+    assert result.iloc[-1]["profile"] == "real"
+    assert result.iloc[-1]["aimbot"] == reviewed.iloc[0]["aimbot"]
+    pd.concat([reviewed, frame.head(1)]).drop(columns="player_id").to_csv(path, index=False)
+    with pytest.raises(ValueError, match="Conflicting"):
+        gd.merge_real(frame, path, "average")
+    repeated = frame.head(2).copy()
+    repeated["player_id"] = "same_player"
+    repeated.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="player_id"):
+        gd.merge_real(frame, path, "average")
+    with pytest.raises(TrainingDataError, match="player_id"):
+        prepare_frame(repeated, "average")
+
+
+def test_trainer_filters_small_samples_and_blocks_duplicate_stats(frame, monkeypatch):
+    monkeypatch.setattr("app.ml.train.get_settings", lambda: type("Settings", (), {"min_matches_for_confidence": 20})())
+    rows = frame.head(2).copy()
+    rows.loc[0, "matches"] = 19
+    data, dropped, _ = prepare_frame(rows, "average")
+    assert dropped == 1 and len(data) == 1
+    duplicate = frame.iloc[[0, 0]].reset_index(drop=True).drop(columns="player_id")
+    with pytest.raises(TrainingDataError, match="Duplicate stats"):
+        prepare_frame(duplicate, "average")
 
 
 def test_label_noise_out_of_range_is_rejected(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@ import CheatProbabilities from "./CheatProbabilities.jsx";
 import { clamp, formatPercent, verdictTone } from "../../../utils/formatters.js";
 
 const LONG_LABEL_LENGTH = 8;
-const INSUFFICIENT_MESSAGE = "Not enough matches for a reliable check.";
+const INSUFFICIENT_MESSAGE = "Insufficient data for a reliable check.";
 
 function WarningIcon() {
   return (

@@ -1,2 +1,0 @@
-# Install the sibling FastAPI package, including both inference models.
-../backend

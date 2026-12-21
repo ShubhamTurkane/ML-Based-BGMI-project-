@@ -236,11 +236,11 @@ INSUFFICIENT_TITLE = "NEED MORE DATA"
 
 
 def _insufficient(
-    features: Any, matches: int, minimum: int, model_source: str
+    features: Any, model_source: str, reason: str, message: str
 ) -> dict[str, Any]:
     return {
         "model_source": model_source,
-        "low_sample": True,
+        "low_sample": reason == "low_sample",
         "imputed_fields": list(features.imputed),
         "probabilities": {name: 0 for name in CHEAT_TYPES},
         "verdict": {
@@ -249,13 +249,7 @@ def _insufficient(
             "title": INSUFFICIENT_TITLE,
             "confidence": 0,
         },
-        "reasons": [
-            {
-                "key": "low_sample",
-                "icon": "trend",
-                "text": f"Only {matches} matches found. At least {minimum} are needed for a reliable check.",
-            }
-        ],
+        "reasons": [{"key": reason, "icon": "trend", "text": message}],
         "radar": to_radar(features.values),
         "comparison": to_comparison(features.values),
     }
@@ -269,7 +263,19 @@ def _score(
     matches = int(stats["matches"] or 0)
     minimum = int(settings.min_matches_for_confidence)
     if is_low_sample(matches, minimum):
-        return _insufficient(features, matches, minimum, model.source)
+        return _insufficient(
+            features, model.source, "low_sample",
+            f"Only {matches} matches found. At least {minimum} are needed for a reliable check.",
+        )
+    if (
+        model.metadata.get("kd_20_to_40_low_headshot_rows") == 0
+        and 20 <= features.values["kd_ratio"] < 40
+        and features.values["headshot_pct"] <= 20
+    ):
+        return _insufficient(
+            features, model.source, "training_gap",
+            "The training data has no examples in this K/D and headshot range. No verdict was issued.",
+        )
     raw = model.predict_proba(features.vector)
     probabilities = {name: _to_percent(raw.get(name, 0.0)) for name in CHEAT_TYPES}
     verdict = _build_verdict(
@@ -294,6 +300,7 @@ def _score(
         "radar": to_radar(features.values),
         "comparison": to_comparison(features.values),
     }
+
 
 def _created_at() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")

@@ -135,12 +135,17 @@ def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, 
             raise TrainingDataError(f"Label column '{label}' must contain only 0 and 1")
 
     core_valid = (
-        data["matches"].between(1, MAX_MATCHES)
+        data["matches"].between(max(1, get_settings().min_matches_for_confidence), MAX_MATCHES)
+        & data["matches"].mod(1).eq(0)
         & data["kd_ratio"].between(0, 100)
         & data["headshot_pct"].between(0, 100)
     )
     dropped = int((~core_valid).sum())
     data = data[core_valid].copy()
+    if "player_id" in frame:
+        ids = frame.loc[data.index, "player_id"].astype("string").str.strip()
+        if ids.isna().any() or ids.eq("").any() or ids.duplicated().any():
+            raise TrainingDataError("Use one row per player with a unique, nonempty player_id")
 
     nullified = 0
     nullified += _nullify(
@@ -158,6 +163,10 @@ def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, 
             (data["damage"] < 0) | (data["damage"] > data["matches"] * MAX_AVERAGE_DAMAGE)
         )
     nullified += _nullify(data, "damage", damage_bad)
+    if (data["wins"] > data["top10"]).any():
+        raise TrainingDataError("Wins cannot exceed top10. Review the source data.")
+    if data.duplicated(subset=STAT_COLUMNS).any():
+        raise TrainingDataError("Duplicate stats or conflicting labels would leak across the split")
     return data.reset_index(drop=True), dropped, nullified
 
 
@@ -439,6 +448,9 @@ def run(args: argparse.Namespace) -> int:
         "cheat_types": list(CHEAT_TYPES),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "rows": int(features.shape[0]),
+        "kd_20_to_40_low_headshot_rows": int(
+            ((data["kd_ratio"] >= 20) & (data["kd_ratio"] < 40) & (data["headshot_pct"] <= 20)).sum()
+        ),
         "rows_dropped": dropped,
         "rows_skipped": skipped,
         "optional_values_cleared": nullified,
