@@ -63,7 +63,7 @@ function imageFromClipboard(event) {
 }
 
 const DropZone = forwardRef(function DropZone(
-  { onFile, file = null, error = null, compact = false, disabled = false },
+  { onFile, file = null, error = null, compact = false, disabled = false, inline = false, prompt },
   ref
 ) {
   const inputRef = useRef(null);
@@ -155,10 +155,37 @@ const DropZone = forwardRef(function DropZone(
     deliver(dropped);
   };
 
+  useEffect(() => {
+    if (!inline || disabled) return;
+    function hover(event) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      setDragging(true);
+    }
+    function leave(event) {
+      if (!event.relatedTarget) setDragging(false);
+    }
+    function drop(event) {
+      setDragging(false);
+      if (event.defaultPrevented || !hasFiles(event)) return;
+      event.preventDefault();
+      deliver(event.dataTransfer.files[0]);
+    }
+    window.addEventListener("dragover", hover);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", hover);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, [inline, disabled, deliver]);
+
   const message = typeof error === "string" ? error : error && error.message ? error.message : "";
 
   const classes = [
     "dropzone",
+    inline ? "dropzone--inline" : "",
     compact ? "dropzone--compact" : "",
     dragging ? "dropzone--active" : "",
     disabled ? "dropzone--disabled" : "",
@@ -206,15 +233,17 @@ const DropZone = forwardRef(function DropZone(
           onChange={handleChange}
           onClick={(event) => event.stopPropagation()}
         />
-        <span className="dropzone__icon">{file ? <ImageCheckIcon /> : <CloudUploadIcon />}</span>
-        <span className="dropzone__text">
-          <span className="dropzone__title">{file ? file.name : "Drop your stats screenshot here"}</span>
-          {hint ? <span className="dropzone__hint">{hint}</span> : null}
-        </span>
-        <span className="dropzone__chips" aria-hidden="true">
-          <span className="dropzone__chip">Images</span>
-          <span className="dropzone__chip">Up to {MAX_UPLOAD_MB} MB</span>
-        </span>
+        {inline ? <span>{dragging ? "Drop screenshot to select" : prompt}</span> : <>
+          <span className="dropzone__icon">{file ? <ImageCheckIcon /> : <CloudUploadIcon />}</span>
+          <span className="dropzone__text">
+            <span className="dropzone__title">{file ? file.name : "Drop your stats screenshot here"}</span>
+            {hint ? <span className="dropzone__hint">{hint}</span> : null}
+          </span>
+          <span className="dropzone__chips" aria-hidden="true">
+            <span className="dropzone__chip">Images</span>
+            <span className="dropzone__chip">Up to {MAX_UPLOAD_MB} MB</span>
+          </span>
+        </>}
       </div>
       {message ? (
         <p id={errorId} className="dropzone__error" role="alert">

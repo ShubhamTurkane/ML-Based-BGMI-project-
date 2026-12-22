@@ -32,10 +32,44 @@ def test_only_ambiguous_counts_under_headers_are_retried(monkeypatch):
     tokens = [ocr.Token("Matches", 0.95, 60, 50, 180, 84),
               ocr.Token("oO", 0.2, 86, 123, 150, 176),
               ocr.Token("oO", 0.9, 486, 123, 550, 176)]
-    monkeypatch.setattr(tesseract, "read_count", lambda crop: ("60", 0.96))
+    monkeypatch.setattr(tesseract, "read_count", lambda crop, digits: ("60", 0.96))
     fixed = ocr.retry_ambiguous_counts(image, tokens)
     assert [t.text for t in fixed] == ["Matches", "60", "oO"]
     assert fixed[1].confidence == 0.96
+
+
+def test_split_english_summary_row_recovers_ambiguous_numbers(monkeypatch):
+    from app.core import tesseract
+    from app.core.parser import parse_stats
+
+    headers = [("Matches", 10, 65), ("Played", 70, 111), ("Wins", 218, 254),
+               ("Top", 391, 410), ("10", 412, 426), ("Eliminations", 554, 626),
+               ("F/D", 740, 763), ("Ratio", 767, 803)]
+    tokens = [ocr.Token(name, 0.95, left, 10, right, 26) for name, left, right in headers]
+    tokens.extend([ocr.Token(text, 0.65, left, 40, right, 75)
+                   for text, left, right in [("q2", 43, 80), ("10", 220, 250), ("73", 390, 430),
+                                             ("B71", 565, 615), ("71.28", 738, 803)]])
+    monkeypatch.setattr(tesseract, "read_count", lambda crop, digits: ({2: "92", 3: "671"}[digits], 0.9))
+    monkeypatch.setattr(tesseract, "read_tile", lambda crop, decimal: ("7.29", 0.9))
+    fixed = ocr.retry_ambiguous_counts(Image.new("RGB", (860, 120)), ocr.join_stat_headers(tokens))
+    parsed = parse_stats(ocr.join_top10_labels(fixed))
+    assert (parsed.matches, parsed.kd_ratio, parsed.wins, parsed.top10) == (92, 7.29, 10, 73)
+    assert parsed.ratio_label == "F/D"
+
+
+def test_failed_second_pass_preserves_partial_stats(monkeypatch):
+    from app.schemas.analysis import AppError
+
+    tokens = [ocr.Token("Matches", 0.95, 60, 50, 180, 84)]
+    original = Image.new("RGB", (600, 300))
+
+    def read(image):
+        if image is original:
+            return tokens
+        raise AppError("ocr_failed", "Reader failed", 422)
+
+    monkeypatch.setattr(ocr, "extract_tokens", read)
+    assert ocr.extract_tokens_two_pass(original, lambda _: False) == tokens
 
 
 def test_serverless_scan_and_pdf(monkeypatch):

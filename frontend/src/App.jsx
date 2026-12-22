@@ -1,37 +1,36 @@
 import { useEffect } from "react";
 import { HashRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import PageBackground from "./components/layout/PageBackground.jsx";
 import Navbar from "./components/layout/Navbar.jsx";
 import Home from "./pages/Home.jsx";
 import CheckPlayer from "./pages/CheckPlayer.jsx";
 
 function Shell() {
-  const { pathname } = useLocation();
-  const variant = pathname === "/check" ? "check" : "home";
+  const { pathname, hash } = useLocation();
 
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
+    const section = hash && document.getElementById(hash.slice(1));
+    if (section) section.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [pathname, hash]);
 
   return (
     <div className="app">
-      <PageBackground variant={variant} />
       <Navbar />
-      <main className="app__main">
+      <main>
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/check" element={<CheckPlayer />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
+      <footer className="footer">
+        <strong>CheatCheck</strong>
+        <p>Independent community tool. Unaffiliated with BGMI or KRAFTON. A stats check cannot prove cheating.</p>
+      </footer>
     </div>
   );
 }
 
 export default function App() {
-  return (
-    <HashRouter>
-      <Shell />
-    </HashRouter>
-  );
+  return <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Shell /></HashRouter>;
 }

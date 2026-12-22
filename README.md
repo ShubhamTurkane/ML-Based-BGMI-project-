@@ -10,17 +10,11 @@ You upload a stats screenshot. The backend reads the numbers from the picture (O
 
 ## Screenshots
 
-Add your own screenshots to `docs/ui-reference/` using these names and they will show up here.
+The examples below use fictional stats. [See the dataset audit and evaluation plan](docs/DATASET.md#audit-of-the-bundled-data).
 
-| Page | File |
-| --- | --- |
-| Home | `docs/ui-reference/home.png` |
-| Check Player, empty | `docs/ui-reference/check-player-empty.png` |
-| Check Player, result | `docs/ui-reference/check-player-result.png` |
-
-![Home](docs/ui-reference/home.png)
-![Check Player, empty](docs/ui-reference/check-player-empty.png)
-![Check Player, result](docs/ui-reference/check-player-result.png)
+![CheatCheck home](docs/ui-reference/community-home.png)
+![Reviewing missing values](docs/ui-reference/community-review.png)
+![Example analysis](docs/ui-reference/community-report.png)
 
 ## How it works
 
@@ -212,16 +206,11 @@ npm run dev
 
 Open `http://localhost:5173`. Run `npm test` for upload and routing checks. Leave `VITE_API_BASE_URL` empty to use same-origin `/api` paths. Vite proxies them to `http://127.0.0.1:8000` during development and preview. Production builds ignore a local loopback URL left in `.env`. A separate deployment can specify an HTTPS API origin.
 
-### Optional images
+### Interface and screenshot review
 
-You can drop two optional images into `frontend/public/` (create the folder if it does not exist):
+CheatCheck is an independent community tool. The frontend serves Teko and Barlow locally through Fontsource and uses `frontend/public/hero/hero-bg.png` as the backdrop. The shared palette, home page and player check styles are in `frontend/src/styles/`.
 
-| File | Used for | If it is missing |
-| --- | --- | --- |
-| `hero.jpg` | Background artwork behind the page header | A built-in SVG battlefield scene is drawn instead |
-| `avatar.png` | Player avatar in the Player stats panel | A built-in helmet icon is drawn instead |
-
-Nothing breaks without them.
+Upload a screenshot or paste it from the clipboard. On Home, select **Analyze stats** after choosing the file. On Check Player, use **Analyze**. The parser checks aligned Eliminations or Finishes counts against matches and the displayed F/D ratio. It requests review when the tiles disagree. You can open **View screenshot** in the review form, or use **Edit stats** after a completed scan. A failed submission keeps your corrections available for retry.
 
 ## API reference
 
@@ -345,7 +334,7 @@ Content-Disposition: attachment; filename="cheatcheck-report-<analysis_id>.pdf"
 Every error has the same shape:
 
 ```json
-{"detail": {"code": "insufficient_stats", "message": "Required stats could not be read from the screenshot.", "missing_fields": ["kd_ratio"], "partial_stats": {"matches":120, "headshot_pct":14.5}, "ratio_label":"F/D"}}
+{"detail": {"code": "insufficient_stats", "message": "Some stats could not be verified. Check the highlighted values.", "missing_fields": ["kd_ratio"], "partial_stats": {"matches":120, "headshot_pct":14.5}, "ratio_label":"F/D"}}
 ```
 
 `missing_fields` only appears when it is relevant.
@@ -357,7 +346,7 @@ Every error has the same shape:
 | `invalid_image` | 400 | Empty file, unreadable image, or dimensions outside 300x200 to 8000x8000 |
 | `blank_image` | 400 | The image is blank or one flat colour |
 | `ocr_failed` | 422 | The OCR engine failed on the image |
-| `insufficient_stats` | 422 | `matches`, `kd_ratio` or `headshot_pct` could not be read (listed in `missing_fields`) |
+| `insufficient_stats` | 422 | A required value is unreadable or a detected field is inconsistent. Check `missing_fields` and retain `partial_stats` |
 | `invalid_request` | 422 | Missing field, bad `game_mode` / `region` / `perspective`, or a bad report body |
 | `rate_limited` | 429 | Too many requests |
 | `internal_error` | 500 | Unexpected server error |
@@ -457,10 +446,10 @@ If the CSV is missing, the command stops with a clear message and exit code 2.
 ## Limitations
 
 - **Reaction time and recoil control are estimates.** A stats screenshot does not contain them. They are calculated from headshot rate, K/D and damage, and are marked `estimated: true` in the response and "est." in the UI. Treat them as a summary of the other numbers, not as separate evidence.
-- **The 7-day K/D trend only appears when the screenshot contains it.** If seven daily values are not found, `kd_trend` is `null` and the chart says "No 7-day data in this screenshot." The app never makes up a trend.
+- **The 7-day K/D trend only appears when the screenshot contains it.** If seven daily values are not found, `kd_trend` is `null` and the UI omits the chart. The app never makes up a trend.
 - **OCR accuracy depends on screenshot quality.** Blurry, cropped, compressed, very dark or heavily themed screenshots can be misread. A wrong digit changes the result.
 - **The heuristic is a rule of thumb, not a trained detector.** Until you train a model on real labelled data, the percentages only measure how unusual the numbers look.
-- **High stats are not cheating.** Skilled players, small samples and stat-padding all exist. The app withholds a verdict for players below the configured minimum.
+- **High stats are not cheating.** Skilled players, small samples and stat-padding all exist. The app withholds a verdict below the match minimum and in known gaps or above the ratio and headshot maxima recorded in the model metadata.
 - **Results are not proof.** Do not use them to accuse, report or punish anyone.
 
 ## Deployment

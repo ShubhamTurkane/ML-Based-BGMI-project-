@@ -3,7 +3,7 @@ import Button from "../common/Button.jsx";
 import Panel from "../common/Panel.jsx";
 import ScreenshotPreview from "./ScreenshotPreview.jsx";
 import ModeRegionSelect, { SelectField } from "./ModeRegionSelect.jsx";
-import { AVATAR_IMAGE, PERSPECTIVES } from "../../utils/constants.js";
+import { PERSPECTIVES } from "../../utils/constants.js";
 import { formatKD, formatNumber, formatPercent } from "../../utils/formatters.js";
 
 const DASH = formatNumber(null);
@@ -34,92 +34,6 @@ function RefreshIcon() {
       <path d="M20 12a8 8 0 1 1-2.7-6" />
       <path d="M20 3.5V9h-5.5" />
     </svg>
-  );
-}
-
-function TabChevron() {
-  return (
-    <svg
-      className="tabs__chevron"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path d="M9 5l7 7-7 7" />
-    </svg>
-  );
-}
-
-function HelmetFallback() {
-  return (
-    <svg className="avatar__fallback" viewBox="0 0 110 110" role="img" aria-label="Player avatar">
-      <rect className="avatar__bg" width="110" height="110" />
-      <path className="avatar__shoulders" d="M6 110 C8 86 30 76 55 76 C80 76 102 86 104 110 Z" />
-      <path className="avatar__chin" d="M36 62 H80 L76 82 H40 Z" />
-      <path className="avatar__helmet" d="M24 58 C24 30 38 14 56 14 C74 14 88 30 88 58 L88 64 L24 64 Z" />
-      <rect className="avatar__visor" x="30" y="46" width="52" height="10" rx="3" />
-    </svg>
-  );
-}
-
-function Avatar() {
-  const [failed, setFailed] = useState(false);
-
-  return (
-    <div className="avatar">
-      {failed ? (
-        <HelmetFallback />
-      ) : (
-        <img
-          className="avatar__image"
-          src={AVATAR_IMAGE}
-          alt="Player avatar"
-          draggable={false}
-          onError={() => setFailed(true)}
-        />
-      )}
-    </div>
-  );
-}
-
-function GearStrip() {
-  return (
-    <div className="gear" aria-hidden="true">
-      <svg className="gear__rifle" viewBox="0 0 170 56" focusable="false">
-        <polygon className="gear__rifle-dark" points="2,20 30,18 30,32 11,41 2,35" />
-        <rect className="gear__rifle-body" x="30" y="18" width="50" height="14" rx="2" />
-        <rect className="gear__rifle-dark" x="44" y="12" width="20" height="6" rx="1.5" />
-        <rect className="gear__rifle-accent" x="48" y="6" width="12" height="7" rx="2" />
-        <rect className="gear__rifle-accent" x="80" y="19" width="46" height="12" rx="2" />
-        <rect className="gear__rifle-body" x="126" y="23" width="34" height="4" />
-        <rect className="gear__rifle-dark" x="160" y="21" width="7" height="8" rx="1" />
-        <rect className="gear__rifle-dark" x="134" y="17" width="3" height="6" />
-        <polygon className="gear__rifle-dark" points="54,32 68,32 71,48 59,52" />
-        <polygon className="gear__rifle-dark" points="36,32 47,32 45,46 37,46" />
-      </svg>
-      <svg className="gear__medal" viewBox="0 0 48 48" focusable="false">
-        <circle className="gear__medal-ring gear__medal-ring--gold" cx="24" cy="24" r="21" />
-        <circle className="gear__medal-face gear__medal-face--gold" cx="24" cy="24" r="16" />
-        <polygon
-          className="gear__star"
-          points="24,15 26.12,21.09 32.56,21.22 27.42,25.11 29.29,31.28 24,27.6 18.71,31.28 20.58,25.11 15.44,21.22 21.88,21.09"
-        />
-      </svg>
-      <svg className="gear__medal" viewBox="0 0 48 48" focusable="false">
-        <circle className="gear__medal-ring gear__medal-ring--silver" cx="24" cy="24" r="21" />
-        <circle className="gear__medal-face gear__medal-face--silver" cx="24" cy="24" r="16" />
-        <path
-          className="gear__shield"
-          d="M24 14 L33 17.5 V25 C33 30 29 33.5 24 35.5 C19 33.5 15 30 15 25 V17.5 Z"
-        />
-        <path className="gear__shield-mark" d="M24 19 V29 M19.5 24 H28.5" />
-      </svg>
-    </div>
   );
 }
 
@@ -322,69 +236,10 @@ const PlayerStatsPanel = forwardRef(function PlayerStatsPanel(
     content = <Tiles items={overviewTiles(stats, meta)} />;
   }
 
-  let label = "Analyze";
-  if (loading) {
-    label = "Analyzing...";
-  } else if (stage === "error" && hasResult) {
-    label = "Scan again";
-  } else if (hasResult) {
-    label = "Analyze again";
-  }
+  const label = loading ? "Analyzing..." : stage === "review" || hasResult ? "Scan again" : "Analyze";
 
   return (
     <Panel title="Player stats" className="stats-panel">
-      <div className="stats-panel__top">
-        <div className="stats-panel__side">
-          <Avatar />
-          <div className="tabs" role="tablist" aria-label="Stats view" aria-orientation="vertical" onKeyDown={handleTabKey}>
-            {TABS.map((item) => {
-              const active = item.id === tab;
-              return (
-                <button
-                  key={item.id}
-                  ref={(node) => {
-                    tabRefs.current[item.id] = node;
-                  }}
-                  type="button"
-                  role="tab"
-                  id={`${baseId}-tab-${item.id}`}
-                  aria-selected={active}
-                  aria-controls={panelId}
-                  tabIndex={active ? 0 : -1}
-                  className={active ? "tabs__tab tabs__tab--active" : "tabs__tab"}
-                  onClick={() => setTab(item.id)}
-                >
-                  <span>{item.label}</span>
-                  {active ? <TabChevron /> : null}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="stats-panel__main">
-          <div className="stats-panel__select">
-            <SelectField
-              label="Perspective"
-              hideLabel
-              compact
-              value={perspective}
-              options={PERSPECTIVES}
-              onChange={handlePerspective}
-              disabled={loading}
-            />
-          </div>
-          <div className="stats-panel__heading">
-            <h3 className="stats-panel__subtitle">Stats</h3>
-            <span className="stats-panel__rule" aria-hidden="true" />
-          </div>
-          <div role="tabpanel" id={panelId} aria-labelledby={`${baseId}-tab-${tab}`} className="stats-panel__content">
-            {content}
-          </div>
-          <GearStrip />
-        </div>
-      </div>
-
       <ScreenshotPreview
         ref={dropRef}
         file={file}
@@ -394,15 +249,38 @@ const PlayerStatsPanel = forwardRef(function PlayerStatsPanel(
         error={fileError}
       />
 
+      {hasResult && (
+        <div className="stats-panel__top">
+          <div className="tabs" role="tablist" aria-label="Stats view" onKeyDown={handleTabKey}>
+            {TABS.map((item) => {
+              const active = item.id === tab;
+              return (
+                <button key={item.id} ref={(node) => { tabRefs.current[item.id] = node; }}
+                  type="button" role="tab" id={baseId + "-tab-" + item.id} aria-selected={active}
+                  aria-controls={panelId} tabIndex={active ? 0 : -1} onClick={() => setTab(item.id)}>
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+          <div role="tabpanel" id={panelId} aria-labelledby={baseId + "-tab-" + tab}>
+            {content}
+          </div>
+        </div>
+      )}
+
+      <SelectField label="Perspective" value={perspective} options={PERSPECTIVES}
+        onChange={handlePerspective} disabled={loading} />
+
       <ModeRegionSelect gameMode={gameMode} region={region} onChange={emit} disabled={loading} />
 
       <div className="stats-panel__actions">
-        <Button variant="primary" icon={<RefreshIcon />} loading={loading} disabled={!file} fullWidth onClick={handleAnalyze}>
+        <Button variant="primary" icon={hasResult && <RefreshIcon />} loading={loading} disabled={!file} fullWidth onClick={handleAnalyze}>
           {label}
         </Button>
-        <Button variant="link" disabled={loading} onClick={openPicker}>
+        {file && <Button variant="link" disabled={loading} onClick={openPicker}>
           Upload new screenshot
-        </Button>
+        </Button>}
       </div>
     </Panel>
   );

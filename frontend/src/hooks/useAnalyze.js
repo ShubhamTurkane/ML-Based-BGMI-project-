@@ -98,6 +98,7 @@ export default function useAnalyze() {
   const [stage, setStage] = useState("idle");
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState(null);
+  const [fileError, setFileError] = useState(null);
   const [error, setError] = useState(null);
   const [elapsed, setElapsed] = useState(0);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -163,9 +164,10 @@ export default function useAnalyze() {
     (candidate) => {
       const problem = fileProblem(candidate);
       if (problem) {
-        setError(problem);
+        setFileError(problem);
         return false;
       }
+      setFileError(null);
       cancelInFlight();
       setFile(candidate);
       setResult(null);
@@ -184,13 +186,14 @@ export default function useAnalyze() {
       const target = override || file;
       const problem = fileProblem(target);
       if (problem) {
-        setError(problem);
+        setFileError(problem);
         return null;
       }
       if (override && override !== file) {
         setFile(override);
       }
 
+      setFileError(null);
       cancelInFlight();
       const controller = new AbortController();
       controllerRef.current = controller;
@@ -245,7 +248,8 @@ export default function useAnalyze() {
         setError(review ? {
           ...normalized, partialStats: review.stats, ratioLabel: review.ratio_label, retryReview: true,
         } : normalized);
-        setStage("error");
+        const canReview = review || ["insufficient_stats", "ocr_failed"].includes(normalized.code);
+        setStage(canReview ? "review" : "error");
         return null;
       }
     },
@@ -254,6 +258,7 @@ export default function useAnalyze() {
 
   const reset = useCallback(() => {
     cancelInFlight();
+    setFileError(null);
     setFile(null);
     setResult(null);
     setError(null);
@@ -262,8 +267,15 @@ export default function useAnalyze() {
     setStage("idle");
   }, [cancelInFlight]);
 
-  const clearError = useCallback(() => {
+  const editStats = useCallback(() => {
+    if (!result) return;
+    setError({ partialStats: result.stats, ratioLabel: result.meta.ratio_label, editing: true });
+    setStage("review");
+  }, [result]);
+
+  const cancelEdit = useCallback(() => {
     setError(null);
+    setStage("done");
   }, []);
 
   const download = useCallback(async () => {
@@ -308,7 +320,7 @@ export default function useAnalyze() {
   let currentStep = 1;
   if (stage === "done") {
     currentStep = 4;
-  } else if (stage === "analyzing") {
+  } else if (stage === "analyzing" || stage === "review") {
     currentStep = 3;
   } else if (file) {
     currentStep = 2;
@@ -334,7 +346,9 @@ export default function useAnalyze() {
     selectFile,
     analyze,
     reset,
-    clearError,
+    fileError,
+    editStats,
+    cancelEdit,
     download,
     share,
   };

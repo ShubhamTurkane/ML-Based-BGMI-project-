@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import Button from "../common/Button.jsx";
 import Panel from "../common/Panel.jsx";
 import StatsReview from "./StatsReview.jsx";
@@ -35,7 +35,7 @@ const IMPUTED_LABELS = {
   damage: "Damage",
 };
 
-const RING_LEVELS = [80, 60, 40, 20];
+
 
 function WarningIcon() {
   return (
@@ -65,28 +65,6 @@ function UploadIcon() {
   );
 }
 
-function ringPoints(radius) {
-  return Array.from({ length: 5 }, (_, index) => {
-    const angle = ((-90 + 72 * index) * Math.PI) / 180;
-    return `${(100 + radius * Math.cos(angle)).toFixed(1)},${(100 + radius * Math.sin(angle)).toFixed(1)}`;
-  }).join(" ");
-}
-
-function RadarOutline() {
-  const rim = ringPoints(RING_LEVELS[0]).split(" ");
-  return (
-    <svg className="empty__radar" viewBox="0 0 200 200" aria-hidden="true" focusable="false">
-      {RING_LEVELS.map((radius) => (
-        <polygon key={radius} className="empty__ring" points={ringPoints(radius)} />
-      ))}
-      {rim.map((point) => {
-        const [x, y] = point.split(",");
-        return <line key={point} className="empty__axis" x1="100" y1="100" x2={x} y2={y} />;
-      })}
-    </svg>
-  );
-}
-
 function InnerPanel({ title, className = "", children }) {
   const id = useId();
   const classes = ["inner", className].filter(Boolean).join(" ");
@@ -101,12 +79,26 @@ function InnerPanel({ title, className = "", children }) {
   );
 }
 
-function EmptyState() {
+function EmptyState({ previewUrl }) {
+  const [failed, setFailed] = useState(null);
+  const preview = previewUrl && previewUrl !== failed;
   return (
-    <div className="empty">
-      <RadarOutline />
-      <p className="empty__title">Upload a screenshot to see the AI analysis</p>
-      <p className="empty__hint">Add a BGMI stats screenshot, then press Analyze.</p>
+    <div className="guide">
+      {preview ? (
+        <img src={previewUrl} alt="Selected stats screenshot" onError={() => setFailed(previewUrl)} />
+      ) : (
+        <div className="guide__example" aria-label="Example of the BGMI statistics screen">
+          <div className="guide__heading">Statistics <span>Example</span></div>
+          <dl>
+            {[["Matches played", "120"], ["Wins", "12"], ["Top 10", "52"], ["F/D ratio", "3.25"],
+              ["Win ratio", "10%"], ["Top 10 rate", "43.3%"], ["Headshot rate", "14.5%"], ["Avg damage", "472"]]
+              .map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
+          </dl>
+        </div>
+      )}
+      <h3>{preview ? "Ready to scan" : "What to include"}</h3>
+      <p>Open the player’s Statistics tab. Make sure matches played, F/D or K/D ratio and headshot rate are visible.</p>
+      <p>Include wins, Top 10 and average damage for a more complete check.</p>
     </div>
   );
 }
@@ -160,19 +152,21 @@ function noticesFor(result) {
       ? "This model was trained on simulated stats. A screenshot alone cannot establish cheating."
       : "The trained model is unavailable. This estimate uses simplified rules.");
   }
-  if (Array.isArray(meta.imputed_fields) && meta.imputed_fields.length > 0) {
+  if (result.verdict?.level !== "insufficient" && Array.isArray(meta.imputed_fields) && meta.imputed_fields.length > 0) {
     const names = meta.imputed_fields.map((field) => IMPUTED_LABELS[field] || field).join(", ");
-    notices.push(`The model used typical values for missing fields (${names}).`);
+    notices.push(`Missing stats were filled with typical values (${names}). Use Edit stats to add them.`);
   }
   return notices;
 }
 
-function ResultState({ result, onDownload, onShare, onCheckAnother, downloading, actionError }) {
+function ResultState({ result, onEdit, onDownload, onShare, onCheckAnother, downloading, actionError }) {
   const notices = noticesFor(result);
-  const insufficient = Boolean(result.verdict) && result.verdict.level === "insufficient";
+  const insufficient = result.verdict.level === "insufficient";
+  const hasTrend = result.kd_trend?.length === 7;
 
   return (
     <div key={result.analysis_id} className="analysis__result">
+      <div className="edit-stats"><Button variant="link" onClick={onEdit}>Edit stats</Button></div>
       <VerdictCard verdict={result.verdict} probabilities={result.probabilities} />
       {notices.length > 0 ? (
         <ul className="analysis__notices">
@@ -184,14 +178,14 @@ function ResultState({ result, onDownload, onShare, onCheckAnother, downloading,
         </ul>
       ) : null}
       {insufficient ? null : (
-        <div className="analysis__row">
-          <InnerPanel title="Player behavior overview">
+        <div className={hasTrend ? "analysis__row" : "analysis__row analysis__row--pair"}>
+          <InnerPanel title="Stat overview">
             <BehaviorRadar data={result.radar} />
           </InnerPanel>
-          <InnerPanel title="K/D last 7 days">
+          {hasTrend && <InnerPanel title="K/D last 7 days">
             <KDTrendChart data={result.kd_trend} />
-          </InnerPanel>
-          <InnerPanel title="Player vs normal" className="inner--vs">
+          </InnerPanel>}
+          <InnerPanel title="Model comparison" className="inner--vs">
             <PlayerVsNormal items={result.comparison} />
           </InnerPanel>
         </div>
@@ -218,6 +212,7 @@ function announcementFor({ stage, result, error, actionError }) {
   if (stage === "analyzing") {
     return "Reading stats and scoring.";
   }
+  if (stage === "review") return "Review your stats before continuing.";
   if (stage === "error" && error) {
     return error.message;
   }
@@ -242,6 +237,9 @@ export default function AnalysisPanel({
   onCheckAnother,
   onRetry,
   onReview,
+  onEdit,
+  onCancelEdit,
+  previewUrl,
   downloading = false,
   actionError = null,
 }) {
@@ -256,7 +254,7 @@ export default function AnalysisPanel({
         Scanning... {formatSeconds(elapsed)}
       </span>
     );
-  } else if (result && !failed) {
+  } else if (stage === "done" && result) {
     headerRight = (
       <span className="scan-time">
         <span className="scan-time__dot" aria-hidden="true" />
@@ -268,13 +266,15 @@ export default function AnalysisPanel({
   let content;
   if (busy) {
     content = <LoadingState stage={stage} />;
-  } else if (failed && (error.code === "insufficient_stats" || error.retryReview)) {
-    content = <StatsReview error={error} onReview={onReview} onRetry={onRetry} />;
+  } else if (stage === "review" && error) {
+    content = <StatsReview error={error} onReview={onReview} onRetry={onRetry}
+      onCancelEdit={onCancelEdit} previewUrl={previewUrl} />;
   } else if (failed) {
     content = <ErrorState error={error} onRetry={onRetry} />;
   } else if (result) {
     content = (
       <ResultState
+        onEdit={onEdit}
         result={result}
         onDownload={onDownload}
         onShare={onShare}
@@ -284,11 +284,14 @@ export default function AnalysisPanel({
       />
     );
   } else {
-    content = <EmptyState />;
+    content = <EmptyState previewUrl={previewUrl} />;
   }
 
+  const title = stage === "review" ? "Review stats" : stage === "idle" ? "Screenshot guide"
+    : stage === "ready" ? "Preview" : "Stat analysis";
+
   return (
-    <Panel title="AI Analysis" headerRight={headerRight} className="analysis-panel">
+    <Panel title={title} headerRight={headerRight} className="analysis-panel">
       <p className="sr-only" role="status" aria-live="polite">
         {announcementFor({ stage, result, error, actionError })}
       </p>

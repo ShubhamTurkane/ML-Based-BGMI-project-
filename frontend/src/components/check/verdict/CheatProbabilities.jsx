@@ -11,7 +11,7 @@ export default function CheatProbabilities({ probabilities, tone = "red" }) {
   const source = probabilities && typeof probabilities === "object" ? probabilities : {};
 
   return (
-    <ul className="probs" aria-label="Cheat probabilities">
+    <ul className="probs" aria-label="Model scores by category">
       {ITEMS.map((item) => (
         <li key={item.key} className="probs__item">
           <span className="probs__label">{item.label}</span>

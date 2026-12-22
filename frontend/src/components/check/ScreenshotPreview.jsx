@@ -78,6 +78,7 @@ function statusOf(status) {
   if (status === "uploading" || status === "analyzing") {
     return { tone: "busy", label: "Analyzing screenshot" };
   }
+  if (status === "review") return { tone: "review", label: "Stats ready for review" };
   if (status === "error") {
     return { tone: "error", label: "Analysis failed" };
   }
@@ -177,6 +178,7 @@ const ScreenshotPreview = forwardRef(function ScreenshotPreview(
           </span>
           <span className={`shot__status shot__status--${state.tone}`} role="img" aria-label={state.label}>
             {state.tone === "ok" ? <CheckIcon /> : null}
+            {state.tone === "review" ? <span>Review</span> : null}
             {state.tone === "error" ? <AlertIcon /> : null}
           </span>
         </div>
@@ -187,7 +189,7 @@ const ScreenshotPreview = forwardRef(function ScreenshotPreview(
         </p>
       ) : null}
       <div hidden={Boolean(file)}>
-        <DropZone ref={ref} compact onFile={onReplace} error={file ? null : message} disabled={busy} />
+        <DropZone ref={ref} onFile={onReplace} error={file ? null : message} disabled={busy} />
       </div>
       {open && canPreview && file ? <Lightbox url={previewUrl} name={file.name} onClose={closeLightbox} /> : null}
     </div>

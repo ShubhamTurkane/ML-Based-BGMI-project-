@@ -37,7 +37,7 @@ FOOTER_RULE_Y = 15 * mm
 FOOTER_TEXT_Y = 10 * mm
 
 REPORT_TITLE = "CheatCheck-BGMI Fair-Play Report"
-DISCLAIMER = "Screening estimate only. Screenshot statistics cannot establish cheating."
+DISCLAIMER = "Independent community analysis. Screenshot statistics cannot establish cheating."
 ESTIMATE_NOTE = (
     "* Estimated from other stats. Reaction time and recoil control "
     "cannot be read from a stats screenshot."
@@ -462,7 +462,7 @@ def _comparison_table(
         [
             Paragraph("Metric", styles["head"]),
             Paragraph("Player", styles["head"]),
-            Paragraph("Normal", styles["head"]),
+            Paragraph("Model baseline", styles["head"]),
             Paragraph("Source", styles["head"]),
         ]
     ]
@@ -478,7 +478,7 @@ def _comparison_table(
                 Paragraph(_safe(item.label), styles["cell_bold"]),
                 Paragraph(_safe(player), styles["cell"]),
                 Paragraph(_safe(_with_unit(item.normal, item.unit)), styles["cell"]),
-                Paragraph("Estimated *" if estimated else "From screenshot", styles["cell"]),
+                Paragraph("Estimated *" if estimated else "Player stats", styles["cell"]),
             ]
         )
     table = Table(rows, colWidths=[60 * mm, 38 * mm, 38 * mm, CONTENT_WIDTH - 136 * mm])
@@ -591,7 +591,7 @@ def _build_story(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
     if not insufficient:
         story.append(
             _section(
-                "Cheat probabilities",
+                "Model scores by category",
                 styles,
                 [_probability_drawing(analysis.probabilities.model_dump(), CONTENT_WIDTH)],
             )
@@ -606,7 +606,7 @@ def _build_story(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
             content: list[Flowable] = [comparison]
             if any_estimated:
                 content.append(Paragraph(_safe(ESTIMATE_NOTE, 300), styles["note"]))
-            story.append(_section("Player vs normal", styles, content))
+            story.append(_section("Model comparison", styles, content))
     story.append(_section("Why we think so", styles, _reason_paragraphs(analysis, styles)))
     if not insufficient:
         chart = _kd_flowable(analysis)

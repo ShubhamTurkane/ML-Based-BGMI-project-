@@ -1,4 +1,5 @@
 import axios from "axios";
+import { reviewFields, validAnalysis } from "./analysis.js";
 import { prepareUpload } from "../utils/uploads.js";
 
 const REQUEST_TIMEOUT_MS = 60000;
@@ -71,8 +72,7 @@ async function normalizeError(error) {
           : STATUS_MESSAGES[status] || FALLBACK_MESSAGE;
       return {
         ...buildError(detail.code, message, missing, status),
-        partialStats: detail.partial_stats,
-        ratioLabel: detail.ratio_label,
+        ...(detail.code === "insufficient_stats" ? reviewFields(detail) : {}),
       };
     }
     return buildError(
@@ -116,8 +116,11 @@ export async function analyzeImage(file, options = {}, request = {}) {
     }
     response = await http.post("/api/analyze", body, { signal, onUploadProgress });
   }
-  if (!response.data?.analysis_id || !response.data?.verdict) {
-    throw buildError("internal_error", STATUS_MESSAGES[404], [], response.status);
+  if (!validAnalysis(response.data)) {
+    const message = response.data?.analysis_id
+      ? "The server returned an incomplete analysis. Retry the scan."
+      : STATUS_MESSAGES[404];
+    throw buildError("internal_error", message, [], response.status);
   }
   return response.data;
 }
@@ -127,7 +130,7 @@ export async function downloadReport(analysis) {
     responseType: "blob",
     headers: { "Content-Type": "application/json" },
   });
-  if (!response.data.type.startsWith("application/pdf")) {
+  if (!response.data?.type?.startsWith("application/pdf")) {
     throw buildError("internal_error", STATUS_MESSAGES[404], [], response.status);
   }
   return response.data;

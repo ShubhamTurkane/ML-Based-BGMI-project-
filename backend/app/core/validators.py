@@ -115,10 +115,16 @@ def validate_stats(stats: dict[str, float | None]) -> list[str]:
     warnings: list[str] = []
     for field_name, (minimum, maximum) in FIELD_RANGES.items():
         warnings.extend(check_range(stats, field_name, minimum, maximum))
-    warnings.extend(check_not_greater(stats, "wins", "matches"))
-    warnings.extend(check_not_greater(stats, "top10", "matches"))
-    if get_settings().damage_field_mode == "average":
-        warnings.extend(check_range(stats, "damage", 0.0, MAX_AVERAGE_DAMAGE))
+    for key in ("wins", "top10"):
+        warnings.extend(check_range(stats, key, 0, FIELD_RANGES["matches"][1]))
+        warnings.extend(check_not_greater(stats, key, "matches"))
+    if stats.get("wins") is not None and stats.get("top10") is not None and stats["wins"] > stats["top10"]:
+        stats["wins"] = stats["top10"] = None
+        warnings.append("Wins cannot exceed Top 10")
+    maximum = MAX_AVERAGE_DAMAGE
+    if get_settings().damage_field_mode == "total":
+        maximum *= stats.get("matches") or FIELD_RANGES["matches"][1]
+    warnings.extend(check_range(stats, "damage", 0.0, maximum))
     return warnings
 
 
@@ -152,14 +158,17 @@ def check_not_greater(
     return [f"{field_name} is not consistent with {reference_field} and was ignored"]
 
 
-def ensure_sufficient(stats: dict[str, float | None], ratio_label: RatioLabel = "K/D") -> None:
+def ensure_sufficient(
+    stats: dict[str, float | None], ratio_label: RatioLabel = "K/D", *,
+    invalid_optional: tuple[str, ...] = (),
+) -> None:
     missing = [field_name for field_name in REQUIRED_FIELDS if stats.get(field_name) is None]
-    if missing:
+    if missing or invalid_optional:
         raise AppError(
             code="insufficient_stats",
-            message="Required stats could not be read from the screenshot.",
+            message="Some stats could not be verified. Check the highlighted values.",
             status_code=422,
-            missing_fields=missing,
+            missing_fields=missing + list(invalid_optional),
             partial_stats={key: value for key, value in stats.items() if value is not None},
             ratio_label=ratio_label,
         )

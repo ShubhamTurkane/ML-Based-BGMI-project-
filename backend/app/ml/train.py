@@ -148,14 +148,10 @@ def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, 
             raise TrainingDataError("Use one row per player with a unique, nonempty player_id")
 
     nullified = 0
-    nullified += _nullify(
-        data, "wins", data["wins"].notna() & ((data["wins"] < 0) | (data["wins"] > data["matches"]))
-    )
-    nullified += _nullify(
-        data,
-        "top10",
-        data["top10"].notna() & ((data["top10"] < 0) | (data["top10"] > data["matches"])),
-    )
+    for field in ("wins", "top10"):
+        count = data[field]
+        invalid = count.notna() & (~count.between(0, data["matches"]) | count.mod(1).ne(0))
+        nullified += _nullify(data, field, invalid)
     if damage_mode == "average":
         damage_bad = data["damage"].notna() & ~data["damage"].between(0, MAX_AVERAGE_DAMAGE)
     else:
@@ -290,6 +286,9 @@ def screening_metrics(truth: np.ndarray, scores: np.ndarray) -> dict[str, dict[s
             "clean_players": int(clean.sum()),
             "false_positives": int(flagged[clean].sum()),
             "false_positive_rate": float(flagged[clean].mean()) if clean.any() else None,
+            "true_positives": int(flagged[~clean].sum()),
+            "false_negatives": int((~flagged[~clean]).sum()),
+            "precision": float((~clean)[flagged].mean()) if flagged.any() else None,
             "recall": float(flagged[~clean].mean()) if (~clean).any() else None,
         }
     return result
@@ -472,6 +471,10 @@ def run(args: argparse.Namespace) -> int:
         "cheat_types": list(CHEAT_TYPES),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "rows": int(features.shape[0]),
+        "training_maxima": {
+            name: float(features[:, FEATURE_NAMES.index(name)].max())
+            for name in ("kd_ratio", "headshot_pct")
+        },
         "kd_20_to_40_low_headshot_rows": int(
             ((data["kd_ratio"] >= 20) & (data["kd_ratio"] < 40) & (data["headshot_pct"] <= 20)).sum()
         ),

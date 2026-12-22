@@ -14,7 +14,7 @@ from app.core.ocr import Token, extract_tokens_two_pass
 from app.core.parser import ParsedStats, parse_stats
 from app.core.validators import ensure_sufficient, validate_stats, validate_upload
 from app.ml.explain import explain
-from app.ml.model import CHEAT_TYPES, apply_sample_dampening, load_model
+from app.ml.model import CHEAT_TYPES, load_model
 from app.schemas.analysis import AnalysisResponse, AppError, RatioLabel, ReviewRequest
 
 logger = logging.getLogger(__name__)
@@ -158,19 +158,6 @@ def _core_fields_present(tokens: list[Token]) -> bool:
     return not validate_stats(stats) and all(value is not None for value in stats.values())
 
 
-def _drop_inconsistent(stats: StatsDict) -> None:
-    matches = stats.get("matches")
-    if matches is None:
-        return
-    for field in ("wins", "top10"):
-        value = stats.get(field)
-        if value is not None and (value < 0 or value > matches):
-            stats[field] = None
-    damage = stats.get("damage")
-    if damage is not None and damage < 0:
-        stats["damage"] = None
-
-
 def _scan(
     data: bytes, filename: str, content_type: str, max_bytes: int
 ) -> tuple[StatsDict, ParsedStats]:
@@ -188,11 +175,14 @@ def _scan(
         "top10": _as_int(parsed.top10),
         "damage": _as_float(parsed.damage),
     }
+    # A missing optional tile is fine. A contradictory reading deserves a check
+    # before replacing it with a typical value that may change the result.
+    present = [key for key in ("wins", "top10", "damage") if stats[key] is not None]
     warnings = validate_stats(stats)
     if warnings:
         logger.info("Stats warnings: %s", warnings)
-    _drop_inconsistent(stats)
-    ensure_sufficient(stats, parsed.ratio_label)
+    invalid = tuple(key for key in present if stats[key] is None)
+    ensure_sufficient(stats, parsed.ratio_label, invalid_optional=invalid)
     return stats, parsed
 
 
@@ -268,6 +258,14 @@ def _score(
             features, model.source, "low_sample",
             f"Only {matches} matches found. At least {minimum} are needed for a reliable check.",
         )
+    for field, maximum in model.metadata.get("training_maxima", {}).items():
+        if field in ("kd_ratio", "headshot_pct") and features.values[field] > maximum:
+            label = "ratio" if field == "kd_ratio" else "headshot rate"
+            return _insufficient(
+                features, model.source, "training_gap",
+                f"The {label} exceeds the highest value in the training data ({maximum:g}). "
+                "Check the screenshot and decimal point. No verdict was issued.",
+            )
     if (
         model.metadata.get("kd_20_to_40_low_headshot_rows") == 0
         and 20 <= features.values["kd_ratio"] < 40
@@ -341,7 +339,7 @@ async def run_review(request: ReviewRequest) -> AnalysisResponse:
     if validate_stats(stats):
         raise AppError(
             code="invalid_request",
-            message="Check that wins and Top 10 are within the match count and damage is in range.",
+            message="Wins cannot exceed Top 10 or matches. Check the Top 10 count and damage too.",
             status_code=422,
         )
     return await _finish_analysis(

@@ -1,5 +1,6 @@
 """English OCR for smaller deployments. The trained classifier is shared with EasyOCR."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,19 +11,29 @@ from tesserocr import PSM, RIL, PyTessBaseAPI
 DATA_DIR = Path(__file__).with_name("tessdata")
 
 
-def read_count(image: Image.Image) -> tuple[str, float] | None:
-    """Use digit-only recognition for a single ambiguous count, never a ratio."""
+def read_tile(image: Image.Image, *, decimal: bool, digits: int | None = None) -> tuple[str, float] | None:
+    """Re-read one cropped number. Widen the game's narrow display digits."""
     gray = image.convert("L")
     if ImageStat.Stat(gray).mean[0] < 128:
         gray = ImageOps.invert(gray)
+    wide = gray.resize((round(gray.width * 1.5), gray.height), Image.Resampling.BICUBIC)
     with PyTessBaseAPI(path=str(DATA_DIR), lang="eng", psm=PSM.SINGLE_LINE) as api:
-        api.SetVariable("tessedit_char_whitelist", "0123456789")
-        api.SetImage(gray)
-        text = api.GetUTF8Text().strip()
-        confidence = api.MeanTextConf() / 100
-        if text.isdigit() and confidence >= 0.7:
-            return text, confidence
+        api.SetVariable("tessedit_char_whitelist", "0123456789." if decimal else "0123456789")
+        variants = [wide, gray]
+        if digits and wide.height < 100:
+            variants.append(gray.resize((round(gray.width * 156 / gray.height), 104)))
+        for variant in variants:
+            api.SetImage(variant)
+            text = api.GetUTF8Text().strip()
+            confidence = api.MeanTextConf() / 100
+            pattern = r"\d{1,3}\.\d{1,2}" if decimal else r"\d{1,7}"
+            if confidence >= 0.7 and re.fullmatch(pattern, text) and (not digits or len(text) == digits):
+                return text, confidence
     return None
+
+
+def read_count(image: Image.Image, digits: int) -> tuple[str, float] | None:
+    return read_tile(image, decimal=False, digits=digits)
 
 
 class TesseractReader:

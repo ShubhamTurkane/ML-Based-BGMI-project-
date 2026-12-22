@@ -182,7 +182,7 @@ export default function ActionButtons({
       </div>
       <p className="actions__note">
         <InfoIcon />
-        <span>Indicative result based on stats patterns, not proof.</span>
+        <span>Stats alone cannot establish cheating.</span>
       </p>
     </div>
   );

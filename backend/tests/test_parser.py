@@ -104,7 +104,7 @@ def with_pair(
     return pairs
 
 
-@pytest.mark.parametrize("label", ["F/D Ratio", "F/D", "F D", "FD Ratio", "FZD Ratio"])
+@pytest.mark.parametrize("label", ["F/D Ratio", "F/D", "F D", "FD Ratio", "FZD Ratio", "FYD Ratio"])
 def test_bgmi_finishes_ratio(label: str) -> None:
     parsed = parse_stats(stacked_tokens(with_pair(1, label=label)))
     assert parsed.kd_ratio == pytest.approx(12.6)
@@ -117,6 +117,10 @@ def test_kd_takes_precedence_if_both_ratios_are_shown() -> None:
     assert parsed.kd_ratio == 6.7
 
 
+def test_easyocr_condensed_top_ten_header():
+    assert_example(parse_stats(stacked_tokens(with_pair(4, label="Top I0"))))
+
+
 @pytest.mark.parametrize("finishes, expected", [("225", 3.75), ("226", None)])
 def test_lost_fd_decimal_requires_independent_confirmation(finishes: str, expected: float | None) -> None:
     parsed = parse_stats(stacked_tokens([
@@ -124,6 +128,17 @@ def test_lost_fd_decimal_requires_independent_confirmation(finishes: str, expect
     ]))
     assert parsed.kd_ratio == expected
     assert parsed.ratio_label == "F/D"
+
+
+@pytest.mark.parametrize("matches,fd", [("92", "71.28"), ("972", "7.29"), ("92", "1.28")])
+def test_inconsistent_elimination_tiles_require_review(matches, fd):
+    parsed = parse_stats(stacked_tokens([
+        ("Matches Played", matches), ("Eliminations", "671"), ("F/D Ratio", fd),
+        ("Headshot Rate", "15.8%"), ("Wins", "10"), ("Top 10", "73"),
+    ]))
+    assert parsed.matches is None and parsed.kd_ratio is None
+    assert parsed.ratio_label == "F/D"
+    assert (parsed.headshot_pct, parsed.wins, parsed.top10) == (15.8, 10, 73)
 
 
 def test_do_not_substitute_highest_damage_or_headshot_count_for_missing_stats() -> None:

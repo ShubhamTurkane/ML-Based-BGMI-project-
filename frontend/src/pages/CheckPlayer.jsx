@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import useAnalyze from "../hooks/useAnalyze.js";
+import PageBackground from "../components/layout/PageBackground.jsx";
 import StepTracker from "../components/check/StepTracker.jsx";
 import PlayerStatsPanel from "../components/check/PlayerStatsPanel.jsx";
 import AnalysisPanel from "../components/check/AnalysisPanel.jsx";
@@ -21,6 +22,9 @@ export default function CheckPlayer() {
     stage,
     result,
     error,
+    fileError,
+    editStats,
+    cancelEdit,
     elapsed,
     currentStep,
     isBusy,
@@ -97,21 +101,20 @@ export default function CheckPlayer() {
     }
   }, []);
 
-  const analysisError = stage === "error" ? error : null;
-  const fileError = stage === "error" ? null : error;
+  const analysisError = stage === "error" || stage === "review" ? error : null;
+  const analysisRef = useRef(null);
+  useEffect(() => {
+    if (["review", "done", "error"].includes(stage) && window.matchMedia("(max-width: 960px)").matches) {
+      analysisRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [stage]);
 
   return (
     <div className="page check">
       <header className="check__head">
-        <h1 className="check__title">
-          <span className="check__slashes" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          Check Player
-        </h1>
-        <p className="check__subtitle">Upload a BGMI stats screenshot to check for unusual patterns.</p>
+        <PageBackground />
+        <h1>Check <span>player</span></h1>
+        <p>Use a full BGMI stats screenshot with at least 20 matches.</p>
       </header>
 
       <StepTracker currentStep={currentStep} />
@@ -133,19 +136,24 @@ export default function CheckPlayer() {
           onChangeOptions={handleOptions}
           onAnalyzeAgain={handleAnalyze}
         />
-        <AnalysisPanel
-          stage={stage}
-          result={result}
-          error={analysisError}
-          elapsed={elapsed}
-          onDownload={handleDownload}
-          onShare={handleShare}
-          onCheckAnother={handleCheckAnother}
-          onRetry={handleRetry}
-          onReview={(review) => analyze(null, review)}
-          downloading={isDownloading}
-          actionError={actionError}
-        />
+        <div ref={analysisRef} className="analysis-wrap">
+          <AnalysisPanel
+            onEdit={editStats}
+            onCancelEdit={cancelEdit}
+            previewUrl={previewUrl}
+            stage={stage}
+            result={result}
+            error={analysisError}
+            elapsed={elapsed}
+            onDownload={handleDownload}
+            onShare={handleShare}
+            onCheckAnother={handleCheckAnother}
+            onRetry={handleRetry}
+            onReview={(review) => analyze(null, review)}
+            downloading={isDownloading}
+            actionError={actionError}
+          />
+        </div>
       </div>
     </div>
   );

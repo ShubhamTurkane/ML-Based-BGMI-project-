@@ -403,6 +403,23 @@ def test_trainer_filters_small_samples_and_blocks_duplicate_stats(frame, monkeyp
         prepare_frame(duplicate, "average")
 
 
+def test_reviewed_fractional_damage_survives_merge_and_csv(frame, tmp_path):
+    path = tmp_path / "reviewed.csv"
+    frame.head(1).assign(damage=1331.8).to_csv(path, index=False)
+    candidate = gd.merge_real(frame, path, "average")
+    gd.write_csv(candidate, path)
+    errors, _, checked = gd.check_file(path, "average")
+    assert not errors
+    assert checked[checked["profile"] == "real"]["damage"].tolist() == [1331.8]
+
+
+def test_fractional_counts_are_never_rounded_into_training_data(frame):
+    row = frame.head(1).assign(wins=1.5, top10=2.8)
+    data, dropped, cleared = prepare_frame(row, "average")
+    assert dropped == 0 and cleared == 2
+    assert data[["wins", "top10"]].isna().all().all()
+
+
 def test_holdout_counts_false_alerts_per_player_at_served_thresholds(monkeypatch):
     from app.config import Settings
 
@@ -412,6 +429,8 @@ def test_holdout_counts_false_alerts_per_player_at_served_thresholds(monkeypatch
     scores = np.array([[0.695, 0.9, 0.1], [0.445, 0, 0], [0.444, 0, 0], [0.695, 0, 0]])
     metrics = screening_metrics(truth, scores)
     assert metrics["cheat"]["false_positives"] == 1
+    assert metrics["cheat"]["precision"] == 0.5
+    assert metrics["cheat"]["false_negatives"] == 0
     assert metrics["cheat"]["recall"] == 1
     assert metrics["suspicious_or_higher"]["false_positive_rate"] == pytest.approx(2 / 3)
 

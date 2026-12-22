@@ -32,7 +32,7 @@ export default function PlayerVsNormal({ items }) {
   }
 
   return (
-    <ul className="vs" aria-label="Player versus normal">
+    <ul className="vs" aria-label="Player versus model baseline">
       {list.map((item, index) => {
         const percent = Math.round(clamp(item.fill, 0, 1) * 1000) / 10;
         return (
@@ -40,7 +40,7 @@ export default function PlayerVsNormal({ items }) {
             <div className="vs__head">
               <span className="vs__label">{item.label}</span>
               <span className="vs__normal">
-                Normal: <span className="vs__normal-value">{formatWithUnit(item.normal, item.unit)}</span>
+                Baseline <span className="vs__normal-value">{formatWithUnit(item.normal, item.unit)}</span>
               </span>
             </div>
             <div className="vs__row">

@@ -134,9 +134,33 @@ def extract_tokens(image: Image.Image) -> list[Token]:
     # Keep low-confidence boxes only for the digit-only retry. They must pass
     # the original confidence threshold before entering the parser.
     tokens = build_tokens(raw_results, factor, min_confidence=0.0)
-    corrected = retry_ambiguous_counts(image, tokens)
+    corrected = retry_ambiguous_counts(image, join_stat_headers(tokens))
     accepted = [t for t in corrected if t.confidence >= MIN_TOKEN_CONFIDENCE]
     return join_top10_labels(sort_reading_order(accepted))
+
+
+def join_stat_headers(tokens: list[Token]) -> list[Token]:
+    """Keep the full column width when the OCR splits a centered header."""
+    suffixes = {"matches": "played", "f/d": "ratio", "f/o": "ratio", "k/d": "ratio", "headshot": "rate"}
+    joined = list(tokens)
+    consumed = set()
+    for i, first in enumerate(tokens):
+        suffix = suffixes.get(first.text.casefold())
+        if not suffix or first.confidence < MIN_TOKEN_CONFIDENCE:
+            continue
+        for j, last in enumerate(tokens):
+            if j in consumed or last.text.casefold() != suffix or last.confidence < MIN_TOKEN_CONFIDENCE:
+                continue
+            height = max(first.height, last.height)
+            if abs(first.cy - last.cy) <= height / 2 and -height / 2 <= last.x1 - first.x2 < height:
+                prefix = "F/D" if first.text.casefold() == "f/o" else first.text
+                joined[i] = Token(
+                    f"{prefix} {last.text}", min(first.confidence, last.confidence),
+                    first.x1, min(first.y1, last.y1), last.x2, max(first.y2, last.y2),
+                )
+                consumed.add(j)
+                break
+    return [token for i, token in enumerate(joined) if i not in consumed]
 
 
 def join_top10_labels(tokens: list[Token]) -> list[Token]:
@@ -147,7 +171,7 @@ def join_top10_labels(tokens: list[Token]) -> list[Token]:
         if top.text.casefold() != "top":
             continue
         for j, ten in enumerate(tokens):
-            if j in consumed or ten.text.casefold() not in {"10", "10s", "id", "1o", "(0"}:
+            if j in consumed or ten.text.casefold() not in {"10", "10s", "id", "1o", "i0", "(0"}:
                 continue
             height = max(top.height, ten.height)
             if abs(top.cy - ten.cy) <= height * 0.5 and -height * 0.5 <= ten.x1 - top.x2 < height * 2:
@@ -161,8 +185,10 @@ def join_top10_labels(tokens: list[Token]) -> list[Token]:
 
 
 def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Token]:
-    """Re-read digit-like words under count headers at the original resolution."""
-    labels = {"matches", "matches played", "wins", "top 10", "top id", "top10"}
+    """Limit numeric retries to the corresponding stats tiles at original resolution."""
+    ratios = {"f/d", "f/d ratio"}
+    labels = {"matches", "matches played", "wins", "top 10", "top id", "top10",
+              "eliminations", "finishes"} | ratios
     headers = [
         t for t in join_top10_labels(tokens)
         if t.confidence >= MIN_TOKEN_CONFIDENCE and t.text.casefold() in labels
@@ -174,27 +200,31 @@ def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Toke
     for i, word in enumerate(tokens):
         if retries >= 6:
             break
-        if word.text.isdigit() and word.confidence >= MIN_TOKEN_CONFIDENCE:
+        if not re.fullmatch(r"[0-9OoDdIlSsZzqQbBa{.,]{1,7}", word.text):
             continue
-        if not re.fullmatch(r"[0-9OoDdIlSsZz]{1,6}", word.text):
+        above = [h for h in headers if h.x1 <= word.cx <= h.x2
+                 and 0 <= word.y1 - h.y2 <= 3 * h.height]
+        if len(above) != 1:
             continue
-        if not any(
-            header.x1 <= word.cx <= header.x2
-            and 0 <= word.y1 - header.y2 <= 3 * header.height
-            for header in headers
+        decimal = above[0].text.casefold() in ratios
+        if decimal:
+            if word.confidence >= 0.8 and re.fullmatch(r"\d{1,2}[.,]\d{1,2}", word.text):
+                continue
+        elif "." in word.text or "," in word.text or (
+            word.text.isdigit() and word.confidence >= MIN_TOKEN_CONFIDENCE
         ):
             continue
         # EasyOCR already pads its bounding boxes. Tesseract fits the ink tightly.
-        pad = round(word.height * 0.15) if get_settings().ocr_engine == "tesseract" else 0
+        pad = round(word.height * 0.225) if get_settings().ocr_engine == "tesseract" else 0
         box = (round(word.x1) - pad, round(word.y1) - pad,
                round(word.x2) + pad, round(word.y2) + pad)
         retries += 1
         try:
-            from app.core.tesseract import read_count
+            from app.core.tesseract import read_count, read_tile
 
             with image.crop(box) as crop:
-                result = read_count(crop)
-        except (ImportError, RuntimeError, OSError):
+                result = read_tile(crop, decimal=True) if decimal else read_count(crop, len(word.text))
+        except (ImportError, RuntimeError, OSError, ValueError):
             # A secondary reader failure should not discard the primary scan.
             break
         if result:
@@ -210,7 +240,14 @@ def extract_tokens_two_pass(
     if required_present(first_pass):
         return first_pass
     preprocessed, scale = preprocess(image, get_settings().ocr_max_side)
-    second_pass = extract_tokens(preprocessed)
+    try:
+        second_pass = extract_tokens(preprocessed)
+    except AppError as error:
+        if error.code == "ocr_failed" and first_pass:
+            return first_pass
+        raise
+    finally:
+        preprocessed.close()
     if not second_pass:
         return first_pass
     rescaled = [rescale_token(token, 1.0 / scale) for token in second_pass]

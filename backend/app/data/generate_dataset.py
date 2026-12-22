@@ -487,8 +487,10 @@ def format_frame(frame: pd.DataFrame) -> pd.DataFrame:
     out["matches"] = frame["matches"].map(lambda v: str(int(v)))
     out["kd_ratio"] = frame["kd_ratio"].map("{:.2f}".format)
     out["headshot_pct"] = frame["headshot_pct"].map("{:.1f}".format)
+    # Reviewed screenshots can show fractional damage. Preserve it across CSV
+    # round trips, while keeping the seeded simulator's integer format stable.
     for column in OPTIONAL:
-        out[column] = frame[column].map(lambda v: "" if pd.isna(v) else str(int(v)))
+        out[column] = frame[column].map(lambda v: "" if pd.isna(v) else str(v).removesuffix(".0"))
     for column in LABELS:
         out[column] = frame[column].map(lambda v: str(int(v)))
     return out[list(COLUMNS)]
@@ -561,9 +563,7 @@ def parse_frame(raw: pd.DataFrame, damage_mode: str, mode: str) -> tuple[pd.Data
     damage = num("damage", True)
     limit = CONFIG["damage_avg_max"]
     cap = limit if damage_mode == "average" else matches * limit
-    rules.append(
-        (f"damage: not an integer in 0..{'5000' if damage_mode == 'average' else 'matches*5000'}", damage.notna() & ((damage % 1 != 0) | (damage < 0) | (damage > cap)))
-    )
+    rules.append(("damage: outside the configured range", damage.notna() & ((damage < 0) | (damage > cap))))
     typed = pd.DataFrame({"matches": matches, "kd_ratio": kd, "headshot_pct": hs, "wins": wins, "top10": top10, "damage": damage})
     for column in LABELS:
         value = num(column, False)

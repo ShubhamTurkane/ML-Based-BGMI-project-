@@ -14,8 +14,8 @@ VALUE_RADIUS_FACTOR = 4.0
 ALIGNMENT_TOLERANCE_FACTOR = 0.6
 HISTORY_MIN_VALUES = 7
 FIELD_ORDER = ("matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage")
-# OCR can read the slash in the condensed BGMI font as I, 1 or Z.
-FD_LABEL = re.compile(r"^f\s*[/\\.|iz1]?\s*d\.?(?:\s*ratio)?$")
+# OCR can read the slash in the condensed BGMI font as I, 1, Y or Z.
+FD_LABEL = re.compile(r"^f\s*[/\\.|iyz1]?\s*d\.?(?:\s*ratio)?$")
 
 LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "matches": (
@@ -97,7 +97,7 @@ LABEL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"^(total\s+)?wins?$"),
     ),
     "top10": (
-        re.compile(r"^top[\s-]*10s?$"),
+        re.compile(r"^top[\s-]*[1il][0o]s?$"),
         re.compile(r"^top\s+ten(s)?$"),
     ),
     "damage": (
@@ -222,18 +222,19 @@ def label_similarity(token: Token, field_name: str) -> float:
     return max(SequenceMatcher(None, normalized, synonym).ratio() for synonym in synonyms)
 
 
-def verify_fd_decimal(
+def verify_fd_value(
     tokens: list[Token],
     label: Token,
     matches: float | None,
     candidates: list[tuple[int, Token, NumberValue]],
-) -> list[tuple[int, Token, NumberValue]]:
-    """Restore a lost separator only if two independent count tiles confirm all digits."""
+) -> list[tuple[int, Token, NumberValue]] | None:
+    """Check only aligned summary tiles. None signals a conflict requiring review."""
     if not matches or matches < 1:
         return candidates
-    # Use the Finishes column next to F/D, never the separate Most Finishes row.
+    # Older screens use Finishes. Never use Most Eliminations in a different row.
     finishes = [
-        t for t in tokens if normalize_label(t.text) == "finishes" and same_row(t, label)
+        t for t in tokens
+        if normalize_label(t.text) in {"finishes", "eliminations"} and same_row(t, label)
     ]
     if len(finishes) != 1:
         return candidates
@@ -244,11 +245,16 @@ def verify_fd_decimal(
         return candidates
     _, count_token, count = counts[position]
     index, ratio_token, ratio = candidates[ratio_position]
-    if ratio.has_decimal or not same_row(count_token, ratio_token) or count_token == ratio_token:
+    if not same_row(count_token, ratio_token) or count_token == ratio_token:
         return candidates
-    expected = f"{count.value / matches:.2f}"
-    if ratio_token.text != expected.replace(".", ""):
+    actual = count.value / matches
+    # Respect the precision shown, including a legitimate integer ratio.
+    precision = len(re.split(r"[.,]", ratio_token.text)[-1]) if ratio.has_decimal else 2
+    if abs(actual - ratio.value) <= 0.5 * 10 ** -precision + 1e-9:
         return candidates
+    expected = f"{actual:.2f}"
+    if ratio.has_decimal or ratio_token.text != expected.replace(".", ""):
+        return None
     restored = list(candidates)
     restored[ratio_position] = (index, ratio_token, NumberValue(float(expected), False, True, True))
     return restored
@@ -271,7 +277,12 @@ def associate_value(
             candidates = [c for c in candidates if c[2].value.is_integer()]
         if field_name == "kd_ratio":
             if FD_LABEL.fullmatch(normalize_label(label.text)):
-                candidates = verify_fd_decimal(tokens, label, parsed.matches, candidates)
+                verified = verify_fd_value(tokens, label, parsed.matches, candidates)
+                if verified is None:
+                    # Either count could be wrong. Avoid offering a misleading prefill.
+                    parsed.matches = None
+                    return
+                candidates = verified
             candidates = [c for c in candidates if 0 <= c[2].value <= 100]
         if field_name == "headshot_pct" and normalize_label(label.text) == "headshots":
             # The separate Headshots tile is a count, not the Headshot Rate.

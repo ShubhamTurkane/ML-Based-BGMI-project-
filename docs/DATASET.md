@@ -10,6 +10,40 @@
 
 A model trained on this data reproduces expert-defined rules, and results on it do not prove real-world cheat detection.
 
+## Audit of the bundled data
+
+The local training CSV contains 3,000 simulated profiles and no reviewed players. Validation found no duplicate stat lines or rule violations. There are 780 aimbot, 465 recoil script and 452 wallhack labels. Labels overlap on 430 profiles. Wins are blank on 210 rows, Top 10 on 189 and damage on 194. Only 48 simulated clean players have a headshot rate between 19% and 20%, and none exceed 20%. The generator assigns an aimbot label above 20% by construction.
+
+### What changed the result
+
+I refit the existing 300-tree classifier on 2,400 profiles using the seed-42 stratified split. The 600 held-out profiles included 360 simulated clean players and 240 with one or more labels. A player counted as flagged when any rounded category score reached the threshold. The following comparisons use the same held-out players every time.
+
+| Input or threshold change | False alerts out of 360 | Missed positives out of 240 |
+| --- | ---: | ---: |
+| Existing features, 45% review threshold | 2 | 4 |
+| Existing features, 70% high threshold | 0 | 12 |
+| Hide average damage, 45% | 4 | 18 |
+| Hide wins, 45% | 1 | 11 |
+| Hide Top 10, 45% | 1 | 9 |
+| Refit with only ratio, headshot rate, win rate, Top 10 rate, damage and log matches, 45% | 2 | 4 |
+
+For the missing-field tests I replaced each field across the test split with the API default. For damage I also recomputed its standardized value and the recoil estimate. The six-feature refit removed the three standardized copies and the two estimated measures. Its recoil F1 was 0.757 versus 0.756 with all features, and wallhack F1 was 0.785 versus 0.792. These small, mixed differences give little reason to replace the current model. The baseline and the reduced model can make different mistakes even when their totals match.
+
+Keep 45 and 70 as provisional screening thresholds. Moving from 45 to 70 avoided two simulated false alerts but missed eight more positive profiles. The evaluation set is synthetic and has a fixed 40% positive share. It cannot establish real-world precision or justify decisions about an individual player.
+
+### Priorities for the next dataset
+
+1. **Separate transcription quality from classification.** Build an opt-in fixture set with manually transcribed fields for different resolutions, UI versions and JPEG compression levels. Measure exact field agreement, manual review rate and incorrect automatic scores. Keep every resized copy of a screenshot in the same split. Track F/D separately from K/D.
+2. **Review labels independently.** Include clean high-skill players on both sides of the 20% headshot boundary and verified positives below it. Record season, rank, perspective, mode and ratio type in a separate evaluation manifest. Keep different seasons of one player together. Exclude disputed and unknown labels.
+3. **Test missingness and feature selection.** Compare explicit missing-field indicators and training-fold imputation with the current fixed defaults. Repeat the six-feature experiment on reviewed players. Reaction time and recoil control are transformations of existing inputs and supply no independent observations.
+4. **Evaluate imbalance and thresholds on real data.** The forests already use balanced subsampling. Compare that setting to unweighted training on the same player-grouped folds. Choose each category's threshold on a validation split under an agreed false-alert budget. Report precision, recall, PR-AUC, abstention rate and false alerts per 1,000 clean players by skill and mode on a separate untouched test set. Include confidence intervals. Calibrate scores on separate reviewed examples before presenting any score as a real probability.
+
+### Input safeguards
+
+The bundled training maxima are 54.8 for K/D and 68.8% for headshots. The API withholds a verdict above either maximum, in addition to the existing low-sample and gap checks. The trainer derives these maxima from its feature matrix for future builds. These limits describe training coverage only. The model weights and operating thresholds remain unchanged.
+
+The importer preserves fractional damage such as 1331.8. Wins and Top 10 must be integer counts with wins ≤ Top 10 ≤ matches. The trainer clears invalid fractional counts before constructing rates. The scan API requests review for inconsistent optional values and preserves valid fields. Truly absent optional values can still use the documented defaults.
+
 ## Simulation rules
 
 | Rule | Statement | How the generator and validator apply it |

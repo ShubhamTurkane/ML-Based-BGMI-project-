@@ -640,7 +640,7 @@ def test_missing_kd_reports_insufficient_stats(
 
 
 @pytest.mark.parametrize("bad", [
-    {"matches": 0}, {"matches": 1.5}, {"wins": 81}, {"kd_ratio": -1},
+    {"matches": 0}, {"matches": 1.5}, {"wins": 81}, {"kd_ratio": -1}, {"wins": 10, "top10": 8},
     {"top10": 85}, {"headshot_pct": 101}, {"damage": -1}, {"matches": True},
 ])
 def test_review_rejects_invalid_stats(client: TestClient, bad: dict) -> None:
@@ -677,6 +677,19 @@ def test_no_readable_text_reports_every_missing_field(
     assert len(detail["missing_fields"]) == 3
 
 
+def test_conflicting_optional_values_prompt_review_before_imputation(client, monkeypatch):
+    rows = EXAMPLE_ROWS[:3] + [("Wins", "10"), ("Top 10", "7"), ("Avg Damage", "13318")]
+    use_tokens(monkeypatch, stats_tokens(rows))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.status_code == 422
+    detail = error_detail(response)
+    assert detail["missing_fields"] == ["wins", "top10", "damage"]
+    assert set(detail["partial_stats"]) == {"matches", "kd_ratio", "headshot_pct"}
+    reviewed = client.post("/api/review", json={"stats": detail["partial_stats"], "ratio_label": "K/D"})
+    assert reviewed.status_code == 200
+    assert set(reviewed.json()["meta"]["imputed_fields"]) == {"wins", "top10", "damage"}
+
+
 def test_optional_stats_missing_are_imputed_and_reported(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -708,6 +721,8 @@ def test_low_sample_returns_need_more_data(client: TestClient, monkeypatch: pyte
 
 
 @pytest.mark.parametrize("kd,hs,abstain", [("20.00", "20%", True), ("39.99", "15%", True),
+                                            ("71.28", "15.8%", True), ("7.29", "69%", True),
+                                            ("54.80", "68.8%", False),
                                             ("40.00", "20%", False), ("25.00", "21%", False)])
 def test_unrepresented_stats_do_not_get_a_verdict(make_client, monkeypatch, kd, hs, abstain):
     client = make_client(MODEL_PATH="app/ml/artifacts/model.joblib")

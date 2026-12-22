@@ -3,6 +3,29 @@ import assert from "node:assert/strict";
 import { apiOrigin } from "../apiConfig.js";
 import { fileProblem, prepareUpload } from "../src/utils/uploads.js";
 import { buildShareText } from "../src/utils/formatters.js";
+import { reviewFields, validAnalysis } from "../src/api/analysis.js";
+
+test("review keeps zero and fractional stats and discards malformed fields", () => {
+  assert.deepEqual(reviewFields({
+    ratio_label: "F/D",
+    partial_stats: { matches: null, kd_ratio: {}, headshot_pct: 15.8, wins: 0, damage: 1331.8, unknown: 3 },
+  }), { ratioLabel: "F/D", partialStats: { headshot_pct: 15.8, wins: 0, damage: 1331.8 } });
+});
+
+test("incomplete responses never reach the verdict card", () => {
+  const report = {
+    analysis_id: "123456789abc", meta: { ratio_label: "F/D" },
+    stats: { matches: 92, kd_ratio: 7.29, headshot_pct: 15.8 },
+    verdict: { level: "insufficient", confidence: 0, title: "NEED MORE DATA", label: "NONE" },
+    probabilities: { aimbot: 0, recoil_script: 0, wallhack: 0 },
+    reasons: [], radar: [], comparison: [], kd_trend: null,
+  };
+  assert(validAnalysis(report));
+  for (const bad of [null, "<html>", { ...report, verdict: {} }, { ...report, stats: null },
+                     { ...report, reasons: [null] }, { ...report, meta: undefined }]) {
+    assert.equal(validAnalysis(bad), false);
+  }
+});
 
 test("shared stats identify the ratio on the screen and manual review", () => {
   const result = {

@@ -158,7 +158,8 @@ export function buildShareText(result) {
   }
 
   const lines = [];
-  lines.push("CheatCheck-BGMI result");
+  lines.push("CheatCheck • Independent BGMI community analysis");
+  if (result.meta?.model_source === "trained") lines.push("Model trained on simulated stats.");
   if (result.meta?.reviewed) lines.push("Stats reviewed manually.");
   if (result.meta?.ratio_label === "F/D") lines.push("The model uses F/D as an estimate for K/D.");
 

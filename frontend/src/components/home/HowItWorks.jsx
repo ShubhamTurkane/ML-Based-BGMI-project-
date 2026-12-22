@@ -1,5 +1,3 @@
-import Panel from "../common/Panel.jsx";
-
 function ImageIcon() {
   return (
     <svg
@@ -61,29 +59,30 @@ const STEPS = [
   {
     key: "upload",
     number: "01",
-    title: "Upload",
-    text: "Upload a clear screenshot of the player’s stats.",
+    title: "Upload stats",
+    text: "Take a full screenshot of the player’s Statistics tab in BGMI.",
     Icon: ImageIcon,
   },
   {
     key: "analyze",
     number: "02",
-    title: "Analyze",
-    text: "Our AI analyzes multiple in-game metrics and patterns.",
+    title: "Scan & verify",
+    text: "Check the numbers we read and correct any missing stats.",
     Icon: SearchIcon,
   },
   {
     key: "verdict",
     number: "03",
-    title: "Verdict",
-    text: "Get an instant trust score and detailed insights.",
+    title: "Review report",
+    text: "See which stats stand out and download the breakdown as a PDF.",
     Icon: DocumentIcon,
   },
 ];
 
 export default function HowItWorks() {
   return (
-    <Panel title="How it works" className="how">
+    <section id="how" className="how page">
+      <h2 className="section-title">How it works</h2>
       <ol className="how__list">
         {STEPS.map(({ key, number, title, text, Icon }) => (
           <li key={key} className="how__step">
@@ -100,6 +99,6 @@ export default function HowItWorks() {
           </li>
         ))}
       </ol>
-    </Panel>
+    </section>
   );
 }
