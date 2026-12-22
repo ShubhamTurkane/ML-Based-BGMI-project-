@@ -25,6 +25,7 @@ from reportlab.platypus import (
 )
 
 from app.config import get_settings
+from app.core.rules import MIN_MATCHES
 from app.schemas.analysis import AnalysisResponse, AppError
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ ESTIMATE_NOTE = (
 NOT_AVAILABLE = "N/A"
 MAX_FILENAME_CHARS = 90
 MAX_TEXT_CHARS = 200
-MAX_REASONS = 3
+MAX_REASONS = 4
 
 PROBABILITY_ROW_HEIGHT = 20.0
 PROBABILITY_BAR_HEIGHT = 10.0
@@ -107,7 +108,7 @@ def _with_suffix(text: str, suffix: str) -> str:
 
 
 def _with_unit(value: Any, unit: str) -> str:
-    text = _fmt_number(value, 1)
+    text = _fmt_number(value, 2)
     if text == NOT_AVAILABLE:
         return text
     return f"{text}{'' if unit == '%' else ' '}{unit}"
@@ -267,7 +268,7 @@ def _header(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) -> li
 
 def _meta_table(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) -> Table:
     meta = analysis.meta
-    source = "Trained model" if meta.model_source == "trained" else "Heuristic fallback"
+    source = {"trained": "Synthetic training data", "rule": "Community rule"}.get(meta.model_source, "Skipped")
     imputed = ", ".join(meta.imputed_fields) if meta.imputed_fields else "None"
     pairs: list[tuple[str, str, str, str]] = [
         ("Analysis ID", analysis.analysis_id, "Created (UTC)", _timestamp(analysis.created_at)),
@@ -329,15 +330,18 @@ def _verdict_block(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]
     verdict = analysis.verdict
     color = LEVEL_COLORS.get(verdict.level, INK)
     if verdict.level == "insufficient":
-        minimum = int(get_settings().min_matches_for_confidence)
+        minimum = MIN_MATCHES
         left: list[Flowable] = [
             Paragraph("RESULT", styles["verdict_title"]),
             Paragraph(_safe(verdict.title), styles["verdict_label"]),
         ]
         right: list[Flowable] = [
-            Paragraph("MATCHES NEEDED" if analysis.meta.low_sample else "TRAINING COVERAGE", styles["verdict_caption"]),
-            Paragraph(f"{minimum}+" if analysis.meta.low_sample else "No examples", styles["verdict_confidence"]),
+            Paragraph("MATCHES NEEDED", styles["verdict_caption"]),
+            Paragraph(f"{minimum}+", styles["verdict_confidence"]),
         ]
+    elif verdict.confidence is None:
+        left = [Paragraph(_safe(verdict.title), styles["verdict_label"])]
+        right = [Paragraph("HARD RULE", styles["verdict_caption"])]
     else:
         left = [
             Paragraph(_safe(verdict.title), styles["verdict_title"]),
@@ -430,10 +434,13 @@ def _stats_table(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
     columns: list[tuple[str, str]] = [
         ("Matches", _fmt_number(stats.matches, 0)),
         (f"{analysis.meta.ratio_label} Ratio", _fmt_number(stats.kd_ratio, 2)),
-        ("Headshot %", _with_suffix(_fmt_number(stats.headshot_pct, 1), "%")),
+        ("Headshot %", _with_suffix(_fmt_number(stats.headshot_pct, 2), "%")),
         ("Wins", _fmt_number(stats.wins, 0)),
         ("Top 10", _fmt_number(stats.top10, 0)),
         ("Damage", _fmt_number(stats.damage, 1)),
+        ("Accuracy", _with_suffix(_fmt_number(stats.accuracy_pct, 2), "%")),
+        ("Avg assists", _fmt_number(stats.avg_assists, 2)),
+        ("Most finishes", _fmt_number(stats.most_finishes, 0)),
     ]
     header = [Paragraph(_safe(name), styles["head_center"]) for name, _ in columns]
     values = [Paragraph(_safe(text), styles["stat_value"]) for _, text in columns]
@@ -588,7 +595,8 @@ def _build_story(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
     story.append(_meta_table(analysis, styles))
     story.append(Spacer(1, 12))
     story.append(_verdict_block(analysis, styles))
-    if not insufficient:
+    story.append(Paragraph(_safe(analysis.verdict.message), styles["note"]))
+    if analysis.probabilities is not None:
         story.append(
             _section(
                 "Model scores by category",
@@ -597,10 +605,10 @@ def _build_story(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) 
             )
         )
     stats_content = [_stats_table(analysis, styles)]
-    if analysis.meta.ratio_label == "F/D":
-        stats_content.append(Paragraph("The model uses F/D as an estimate for K/D.", styles["note"]))
+    if analysis.meta.ratio_label == "K/D":
+        stats_content.append(Paragraph("F/D rules do not apply to K/D.", styles["note"]))
     story.append(_section("Player stats", styles, stats_content))
-    if not insufficient:
+    if analysis.comparison:
         comparison, any_estimated = _comparison_table(analysis, styles)
         if comparison is not None:
             content: list[Flowable] = [comparison]

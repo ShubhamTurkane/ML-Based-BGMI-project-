@@ -9,11 +9,13 @@ from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings, get_settings
-from app.core.features import build_features, is_low_sample, to_comparison, to_radar
+from app.core.features import build_features, to_comparison, to_radar
 from app.core.ocr import Token, extract_tokens_two_pass
 from app.core.parser import ParsedStats, parse_stats
+from app.core.rules import MIN_MATCHES, hard_rules
 from app.core.validators import ensure_sufficient, validate_stats, validate_upload
-from app.ml.explain import explain
+from app.ml.explain import explain, highlights
+from app.services.verdict_messages import verdict_message
 from app.ml.model import CHEAT_TYPES, load_model
 from app.schemas.analysis import AnalysisResponse, AppError, RatioLabel, ReviewRequest
 
@@ -25,7 +27,6 @@ READ_CHUNK_BYTES = 64 * 1024
 BYTES_PER_MB = 1024 * 1024
 KD_TREND_DAYS = 7
 MAX_FILENAME_CHARS = 120
-MAX_REASONS = 3
 DEFAULT_FILENAME = "screenshot"
 DEFAULT_GAME_MODE = "Squad"
 DEFAULT_REGION = "Asia"
@@ -49,12 +50,6 @@ PERSPECTIVES: dict[str, str] = {
     "classic (fpp)": "Classic (FPP)",
     "classic fpp": "Classic (FPP)",
     "fpp": "Classic (FPP)",
-}
-
-VERDICT_TITLES: dict[str, str] = {
-    "cheat": "SUSPECTED CHEAT",
-    "suspicious": "SUSPICIOUS ACTIVITY",
-    "clean": "NO CHEAT DETECTED",
 }
 
 
@@ -155,7 +150,7 @@ def _core_fields_present(tokens: list[Token]) -> bool:
     except Exception:
         return False
     stats = {field: getattr(parsed, field) for field in CORE_FIELDS}
-    return not validate_stats(stats) and all(value is not None for value in stats.values())
+    return not parsed.uncertain and not validate_stats(stats) and all(value is not None for value in stats.values())
 
 
 def _scan(
@@ -169,19 +164,25 @@ def _scan(
     parsed = parse_stats(tokens)
     stats: StatsDict = {
         "matches": _as_int(parsed.matches),
-        "kd_ratio": _as_float(parsed.kd_ratio),
-        "headshot_pct": _as_float(parsed.headshot_pct),
+        "kd_ratio": parsed.kd_ratio,
+        "headshot_pct": parsed.headshot_pct,
         "wins": _as_int(parsed.wins),
         "top10": _as_int(parsed.top10),
         "damage": _as_float(parsed.damage),
+        "most_finishes": _as_int(parsed.most_finishes),
+        "avg_assists": _as_float(parsed.avg_assists),
+        "accuracy_pct": parsed.accuracy_pct,
     }
     # A missing optional tile is fine. A contradictory reading deserves a check
     # before replacing it with a typical value that may change the result.
-    present = [key for key in ("wins", "top10", "damage") if stats[key] is not None]
+    present = [key for key in stats if key not in CORE_FIELDS and stats[key] is not None]
+    for key in parsed.uncertain:
+        stats[key] = None
     warnings = validate_stats(stats)
     if warnings:
         logger.info("Stats warnings: %s", warnings)
-    invalid = tuple(key for key in present if stats[key] is None)
+    invalid = tuple(key for key in stats if key not in CORE_FIELDS and stats[key] is None
+                    and (key in present or key in parsed.uncertain))
     ensure_sufficient(stats, parsed.ratio_label, invalid_optional=invalid)
     return stats, parsed
 
@@ -198,106 +199,68 @@ def _build_kd_trend(history: list[float] | None) -> list[dict[str, Any]] | None:
     ]
 
 
-def _build_verdict(
-    probabilities: dict[str, int], cheat_threshold: float, suspicious_threshold: float
-) -> dict[str, Any]:
-    top_type = max(CHEAT_TYPES, key=lambda name: probabilities[name])
-    top_score = probabilities[top_type]
-    if top_score >= cheat_threshold:
-        level = "cheat"
-    elif top_score >= suspicious_threshold:
-        level = "suspicious"
-    else:
-        level = "clean"
-    if level == "clean":
-        label = "NONE"
-        confidence = 100 - top_score
-    else:
-        label = top_type.replace("_", " ").upper()
-        confidence = top_score
+def _score(stats: StatsDict, mode: str, ratio_label: RatioLabel, settings: Settings,
+           previous: str = "") -> dict[str, Any]:
+    matches = int(stats["matches"])
+    if matches < MIN_MATCHES:
+        return _unscored(True, {"low_sample": f"Found {matches} matches. At least {MIN_MATCHES} are required."}, previous)
+    hits = hard_rules(stats, ratio_label)
+    if hits:
+        return _unscored(False, hits, previous)
+
+    ensure_sufficient(stats, ratio_label)
+    features = build_features(stats, settings.damage_field_mode, mode, ratio_label)
+    try:
+        model = load_model()
+        raw = model.predict_proba(features.vector)
+        probabilities = {name: _to_percent(raw[name]) for name in CHEAT_TYPES}
+    except Exception as error:
+        logger.exception("Scoring failed")
+        raise AppError(code="internal_error", status_code=503,
+                       message="The trained model is unavailable. Please try again later.") from error
+    top_type = max(probabilities, key=probabilities.get)
+    score = probabilities[top_type]
+    cheat = score >= settings.cheat_threshold
+    points = highlights(stats, ratio_label, features.values)
+    if not cheat and not points and score >= settings.suspicious_threshold:
+        # The previous amber band is a clean result. Name a strong observed stat if present.
+        if stats["headshot_pct"] >= 20:
+            points["headshot_pct"] = f"{stats['headshot_pct']:g}% headshot rate"
+        elif stats["kd_ratio"] >= 7:
+            points["ratio"] = f"{stats['kd_ratio']:g} {ratio_label}"
+        elif (stats.get("accuracy_pct") or 0) >= 20:
+            points["accuracy_pct"] = f"{stats['accuracy_pct']:g}% accuracy"
+    case = "cheat" if cheat else "standout" if points else "clean"
+    message = verdict_message(case, next(iter(points.values()), ""), previous)
     return {
-        "level": level,
-        "label": label,
-        "title": VERDICT_TITLES[level],
-        "confidence": confidence,
-    }
-
-
-INSUFFICIENT_TITLE = "NEED MORE DATA"
-
-
-def _insufficient(
-    features: Any, model_source: str, reason: str, message: str
-) -> dict[str, Any]:
-    return {
-        "model_source": model_source,
-        "low_sample": reason == "low_sample",
-        "imputed_fields": list(features.imputed),
-        "probabilities": {name: 0 for name in CHEAT_TYPES},
-        "verdict": {
-            "level": "insufficient",
-            "label": "NONE",
-            "title": INSUFFICIENT_TITLE,
-            "confidence": 0,
-        },
-        "reasons": [{"key": reason, "icon": "trend", "text": message}],
-        "radar": to_radar(features.values),
-        "comparison": to_comparison(features.values),
-    }
-
-
-def _score(
-    stats: StatsDict, kd_trend: list[dict[str, Any]] | None, settings: Settings
-) -> dict[str, Any]:
-    features = build_features(dict(stats), str(settings.damage_field_mode))
-    model = load_model()
-    matches = int(stats["matches"] or 0)
-    minimum = int(settings.min_matches_for_confidence)
-    if is_low_sample(matches, minimum):
-        return _insufficient(
-            features, model.source, "low_sample",
-            f"Only {matches} matches found. At least {minimum} are needed for a reliable check.",
-        )
-    for field, maximum in model.metadata.get("training_maxima", {}).items():
-        if field in ("kd_ratio", "headshot_pct") and features.values[field] > maximum:
-            label = "ratio" if field == "kd_ratio" else "headshot rate"
-            return _insufficient(
-                features, model.source, "training_gap",
-                f"The {label} exceeds the highest value in the training data ({maximum:g}). "
-                "Check the screenshot and decimal point. No verdict was issued.",
-            )
-    if (
-        model.metadata.get("kd_20_to_40_low_headshot_rows") == 0
-        and 20 <= features.values["kd_ratio"] < 40
-        and features.values["headshot_pct"] <= 20
-    ):
-        return _insufficient(
-            features, model.source, "training_gap",
-            "The training data has no examples in this K/D and headshot range. No verdict was issued.",
-        )
-    raw = model.predict_proba(features.vector)
-    probabilities = {name: _to_percent(raw.get(name, 0.0)) for name in CHEAT_TYPES}
-    verdict = _build_verdict(
-        probabilities,
-        float(settings.cheat_threshold),
-        float(settings.suspicious_threshold),
-    )
-    reasons = explain(
-        model,
-        features.vector,
-        features.values,
-        {name: float(score) for name, score in probabilities.items()},
-        kd_trend,
-    )
-    return {
-        "model_source": model.source,
-        "low_sample": False,
-        "imputed_fields": list(features.imputed),
+        "model_source": "trained", "low_sample": False, "imputed_fields": features.imputed,
         "probabilities": probabilities,
-        "verdict": verdict,
-        "reasons": list(reasons)[:MAX_REASONS],
+        "verdict": {
+            "level": "cheat" if cheat else "clean",
+            "label": top_type.replace("_", " ").upper() if cheat else "NONE",
+            "title": "SUSPECTED CHEAT" if cheat else "NO CHEAT DETECTED",
+            "confidence": score if cheat else 100 - score,
+            "message": message,
+        },
+        "reasons": explain(model, features, stats, top_type, score, settings.cheat_threshold, points),
         "radar": to_radar(features.values),
-        "comparison": to_comparison(features.values),
+        "comparison": to_comparison(features.values, features.imputed),
+    }
+
+
+def _unscored(low: bool, reasons: dict[str, str], previous: str) -> dict[str, Any]:
+    return {
+        "model_source": "none" if low else "rule", "low_sample": low,
+        "imputed_fields": [], "probabilities": None, "radar": [], "comparison": [],
+        "verdict": {
+            "level": "insufficient" if low else "cheat",
+            "title": "NEED MORE DATA" if low else "CHEATER",
+            "label": "NONE" if low else "HARD RULE",
+            "confidence": None,
+            "message": verdict_message("insufficient" if low else "cheat", previous=previous),
+        },
+        "reasons": [{"key": key, "icon": "trend" if low else "bolt", "text": text}
+                    for key, text in reasons.items()],
     }
 
 
@@ -310,6 +273,7 @@ async def run_analysis(
     game_mode: str | None,
     region: str | None,
     perspective: str | None,
+    previous_message: str = "",
 ) -> AnalysisResponse:
     started = time.perf_counter()
     settings = get_settings()
@@ -329,31 +293,37 @@ async def run_analysis(
         _scan, data, filename, content_type, max_bytes
     )
     return await _finish_analysis(
-        stats, started, filename, mode, area, view, parsed.ratio_label, parsed
+        stats, started, filename, mode, area, view, parsed.ratio_label, parsed, previous_message
     )
 
 
 async def run_review(request: ReviewRequest) -> AnalysisResponse:
     started = time.perf_counter()
     stats = request.stats.model_dump()
+    for key in ("accuracy_pct", "headshot_pct"):
+        value = stats.get(key)
+        if value is None:
+            continue
+        if request.percentage_unit == "fraction" or (request.percentage_unit == "auto" and 0 < value < 1):
+            stats[key] = round(value * 100, 8)
     if validate_stats(stats):
         raise AppError(
             code="invalid_request",
-            message="Wins cannot exceed Top 10 or matches. Check the Top 10 count and damage too.",
+            message="Check percentage units, damage and counts. Wins cannot exceed Top 10 or matches.",
             status_code=422,
         )
     return await _finish_analysis(
         stats, started, _safe_filename(request.filename), request.game_mode,
-        request.region, request.perspective, request.ratio_label,
+        request.region, request.perspective, request.ratio_label, previous=request.previous_message,
     )
 
 
 async def _finish_analysis(
     stats: StatsDict, started: float, filename: str, mode: str, area: str, view: str,
-    ratio_label: RatioLabel, parsed: ParsedStats | None = None,
+    ratio_label: RatioLabel, parsed: ParsedStats | None = None, previous: str = "",
 ) -> AnalysisResponse:
     kd_trend = _build_kd_trend(parsed.kd_history) if parsed else None
-    scored = await run_in_threadpool(_score, stats, kd_trend, get_settings())
+    scored = await run_in_threadpool(_score, stats, mode, ratio_label, get_settings(), previous)
     scan_time = round(time.perf_counter() - started, 1)
 
     return AnalysisResponse.model_validate(

@@ -30,6 +30,7 @@ export default function StatsReview({ error, onReview, onRetry, onCancelEdit, pr
   const [top10, setTop10] = useState(stats.top10 ?? "");
   const [previewFailed, setPreviewFailed] = useState(false);
   const labels = { matches: "matches played", kd_ratio: ratio + " ratio", headshot_pct: "headshot rate",
+    accuracy_pct: "accuracy", avg_assists: "average assists", most_finishes: "most finishes",
     wins: "wins", top10: "Top 10", damage: "average damage" };
   const flagged = (name) => error.missingFields?.includes(name);
   const missing = Object.keys(labels).filter((key) => flagged(key) ||
@@ -41,9 +42,10 @@ export default function StatsReview({ error, onReview, onRetry, onCancelEdit, pr
     const values = new FormData(event.currentTarget);
     const reviewed = {};
     for (const [key, value] of values) {
-      if (value !== "") reviewed[key] = Number(value);
+      if (key === "ar_play") reviewed.ar_play = true;
+      else if (value !== "") reviewed[key] = Number(value);
     }
-    onReview({ stats: reviewed, ratio_label: ratio });
+    onReview({ stats: reviewed, ratio_label: ratio, percentage_unit: "percent" });
   }
 
   return (
@@ -66,15 +68,26 @@ export default function StatsReview({ error, onReview, onRetry, onCancelEdit, pr
       </label>
       <div className="stats-review__fields">
         <StatInput name="matches" label="Matches played" initial={stats.matches} required
-          min={1} max={200000} onChange={(event) => setMatches(event.target.value)} />
-        <StatInput name="kd_ratio" label={`${ratio} ratio`} initial={stats.kd_ratio} required decimal max={100} />
-        <StatInput name="headshot_pct" label="Headshot rate (%)" initial={stats.headshot_pct} required decimal max={100} />
+          min={0} max={200000} onChange={(event) => setMatches(event.target.value)} />
+        <StatInput name="kd_ratio" label={`${ratio} ratio`} initial={stats.kd_ratio} flagged={missing.includes("kd_ratio")} decimal max={100} />
+        <StatInput name="headshot_pct" label="Headshot rate (%)" initial={stats.headshot_pct} flagged={missing.includes("headshot_pct")} decimal max={100} />
         <StatInput name="wins" label="Wins" initial={stats.wins} max={winLimit} flagged={flagged("wins")} />
         <StatInput name="top10" label="Top 10" initial={stats.top10} max={matches || 200000}
           flagged={flagged("top10")} onChange={(event) => setTop10(event.target.value)} />
         <StatInput name="damage" label="Avg damage" initial={stats.damage} decimal max={5000}
           flagged={flagged("damage")} />
+        <StatInput name="accuracy_pct" label="Accuracy (%)" initial={stats.accuracy_pct}
+          flagged={flagged("accuracy_pct")} decimal max={100} />
+        <StatInput name="avg_assists" label="Avg assists" initial={stats.avg_assists}
+          flagged={flagged("avg_assists")} decimal max={100} />
+        <StatInput name="most_finishes" label="Most finishes" initial={stats.most_finishes}
+          flagged={flagged("most_finishes")} max={10000} />
       </div>
+      <p className="stats-review__hint">Model scoring needs a ratio and headshot rate. Enter 15.8 for 15.8%. Use the single-match record for most finishes.</p>
+      <label className="stats-review__ar">
+        <input type="checkbox" name="ar_play" defaultChecked={Boolean(stats.ar_play)} />
+        These stats reflect sustained assault rifle play
+      </label>
       <div className="stats-review__actions">
         <Button type="submit">Analyze stats</Button>
         {error.editing ? <Button variant="link" onClick={onCancelEdit}>Cancel</Button>

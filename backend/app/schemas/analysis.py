@@ -8,10 +8,10 @@ GameMode = Literal["Solo", "Duo", "Squad"]
 Region = Literal["Asia", "Europe", "North America", "South America", "Middle East"]
 Perspective = Literal["Classic (TPP)", "Classic (FPP)"]
 RatioLabel = Literal["K/D", "F/D"]
-ModelSource = Literal["trained", "heuristic"]
-VerdictLevel = Literal["cheat", "suspicious", "clean", "insufficient"]
-VerdictLabel = Literal["AIMBOT", "RECOIL SCRIPT", "WALLHACK", "NONE"]
-VerdictTitle = Literal["SUSPECTED CHEAT", "SUSPICIOUS ACTIVITY", "NO CHEAT DETECTED", "NEED MORE DATA"]
+ModelSource = Literal["trained", "rule", "none", "unavailable"]
+VerdictLevel = Literal["cheat", "clean", "insufficient"]
+VerdictLabel = Literal["AIMBOT", "RECOIL SCRIPT", "WALLHACK", "NONE", "HARD RULE"]
+VerdictTitle = Literal["SUSPECTED CHEAT", "CHEATER", "NO CHEAT DETECTED", "NEED MORE DATA"]
 ReasonIcon = Literal["crosshair", "bolt", "trend"]
 ComparisonUnit = Literal["%", "ms"]
 ErrorCode = Literal[
@@ -73,8 +73,12 @@ class Stats(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     matches: int
-    kd_ratio: float
-    headshot_pct: float
+    kd_ratio: float | None = None
+    headshot_pct: float | None = None
+    accuracy_pct: float | None = None
+    avg_assists: float | None = None
+    most_finishes: int | None = None
+    ar_play: bool = False
     wins: int | None = None
     top10: int | None = None
     damage: float | None = None
@@ -83,9 +87,12 @@ class Stats(BaseModel):
 class ReviewedStats(Stats):
     model_config = ConfigDict(strict=True, allow_inf_nan=False)
 
-    matches: int = Field(ge=1, le=200000)
-    kd_ratio: float = Field(ge=0, le=100)
-    headshot_pct: float = Field(ge=0, le=100)
+    matches: int = Field(ge=0, le=200000)
+    kd_ratio: float | None = Field(default=None, ge=0, le=100)
+    headshot_pct: float | None = Field(default=None, ge=0, le=100)
+    accuracy_pct: float | None = Field(default=None, ge=0, le=100)
+    avg_assists: float | None = Field(default=None, ge=0, le=100)
+    most_finishes: int | None = Field(default=None, ge=0, le=10000)
     wins: int | None = Field(default=None, ge=0)
     top10: int | None = Field(default=None, ge=0)
     damage: float | None = Field(default=None, ge=0)
@@ -94,7 +101,9 @@ class ReviewedStats(Stats):
 class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    previous_message: str = Field(default="", max_length=250)
     stats: ReviewedStats
+    percentage_unit: Literal["auto", "percent", "fraction"] = "auto"
     ratio_label: RatioLabel
     filename: str = Field(default="screenshot", max_length=255)
     game_mode: GameMode = "Squad"
@@ -158,12 +167,8 @@ class Verdict(BaseModel):
     level: VerdictLevel
     label: VerdictLabel
     title: VerdictTitle
-    confidence: int
-
-    @field_validator("confidence", mode="after")
-    @classmethod
-    def clamp_confidence(cls, value: int) -> int:
-        return min(100, max(0, value))
+    confidence: int | None = Field(ge=0, le=100)
+    message: str = Field(min_length=1, max_length=250)
 
 
 class Reason(BaseModel):
@@ -186,7 +191,7 @@ class AnalysisResponse(BaseModel):
     radar: list[RadarPoint]
     comparison: list[ComparisonItem]
     kd_trend: list[KDPoint] | None = None
-    probabilities: Probabilities
+    probabilities: Probabilities | None
     verdict: Verdict
     reasons: list[Reason] = Field(default_factory=list)
 
@@ -212,7 +217,7 @@ class AnalysisResponse(BaseModel):
     @field_validator("reasons", mode="after")
     @classmethod
     def cap_reasons(cls, value: list[Reason]) -> list[Reason]:
-        return value[:3]
+        return value[:4]
 
 
 class ErrorDetail(BaseModel):

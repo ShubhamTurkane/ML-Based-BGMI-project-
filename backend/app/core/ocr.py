@@ -141,7 +141,9 @@ def extract_tokens(image: Image.Image) -> list[Token]:
 
 def join_stat_headers(tokens: list[Token]) -> list[Token]:
     """Keep the full column width when the OCR splits a centered header."""
-    suffixes = {"matches": "played", "f/d": "ratio", "f/o": "ratio", "k/d": "ratio", "headshot": "rate"}
+    suffixes = {"matches": "played", "f/d": "ratio", "f/o": "ratio", "k/d": "ratio", "headshot": "rate",
+                "most": "eliminations finishes kills", "avg": "assists damage",
+                "avg.": "assists damage", "average": "assists damage", "total": "assists damage"}
     joined = list(tokens)
     consumed = set()
     for i, first in enumerate(tokens):
@@ -149,14 +151,17 @@ def join_stat_headers(tokens: list[Token]) -> list[Token]:
         if not suffix or first.confidence < MIN_TOKEN_CONFIDENCE:
             continue
         for j, last in enumerate(tokens):
-            if j in consumed or last.text.casefold() != suffix or last.confidence < MIN_TOKEN_CONFIDENCE:
+            if j in consumed or last.text.casefold() not in suffix.split() or last.confidence < MIN_TOKEN_CONFIDENCE:
                 continue
             height = max(first.height, last.height)
-            if abs(first.cy - last.cy) <= height / 2 and -height / 2 <= last.x1 - first.x2 < height:
+            inline = abs(first.cy - last.cy) <= height / 2 and -height / 2 <= last.x1 - first.x2 < height
+            stacked = (first.text.casefold() in {"most", "avg", "avg.", "average", "total"}
+                       and abs(first.cx - last.cx) <= height and 0 < last.cy - first.cy < height * 1.6)
+            if inline or stacked:
                 prefix = "F/D" if first.text.casefold() == "f/o" else first.text
                 joined[i] = Token(
                     f"{prefix} {last.text}", min(first.confidence, last.confidence),
-                    first.x1, min(first.y1, last.y1), last.x2, max(first.y2, last.y2),
+                    min(first.x1, last.x1), min(first.y1, last.y1), max(first.x2, last.x2), max(first.y2, last.y2),
                 )
                 consumed.add(j)
                 break

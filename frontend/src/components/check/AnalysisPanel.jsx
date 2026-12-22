@@ -33,6 +33,7 @@ const IMPUTED_LABELS = {
   wins: "Wins",
   top10: "Top 10",
   damage: "Damage",
+  accuracy_pct: "Accuracy",
 };
 
 
@@ -97,7 +98,7 @@ function EmptyState({ previewUrl }) {
         </div>
       )}
       <h3>{preview ? "Ready to scan" : "What to include"}</h3>
-      <p>Open the player’s Statistics tab. Make sure matches played, F/D or K/D ratio and headshot rate are visible.</p>
+      <p>Open the player’s Statistics tab. Make sure matches played, F/D or K/D ratio and headshot rate are visible. Include accuracy, average assists and most finishes when available.</p>
       <p>Include wins, Top 10 and average damage for a more complete check.</p>
     </div>
   );
@@ -146,11 +147,15 @@ function noticesFor(result) {
   const meta = result.meta || {};
   const notices = [];
   if (meta.reviewed) notices.push("These stats were reviewed manually.");
-  if (meta.ratio_label === "F/D") notices.push("The model uses F/D as an estimate for K/D.");
-  if (result.verdict?.level !== "insufficient") {
-    notices.push(meta.model_source === "trained"
-      ? "This model was trained on simulated stats. A screenshot alone cannot establish cheating."
-      : "The trained model is unavailable. This estimate uses simplified rules.");
+  if (meta.model_source === "rule") {
+    notices.push("A community rule triggered this verdict. The model was skipped. Check the numbers before drawing conclusions.");
+  }
+  if (meta.model_source === "trained") {
+    notices.push("Scores come from simulated profiles. A screenshot alone cannot establish cheating.");
+    if (meta.ratio_label === "K/D") notices.push("F/D checks are skipped for K/D screenshots.");
+    if (result.stats.most_finishes == null || result.stats.accuracy_pct == null) {
+      notices.push("Rules that need missing stats were skipped. You can add them using Edit stats.");
+    }
   }
   if (result.verdict?.level !== "insufficient" && Array.isArray(meta.imputed_fields) && meta.imputed_fields.length > 0) {
     const names = meta.imputed_fields.map((field) => IMPUTED_LABELS[field] || field).join(", ");
@@ -161,7 +166,7 @@ function noticesFor(result) {
 
 function ResultState({ result, onEdit, onDownload, onShare, onCheckAnother, downloading, actionError }) {
   const notices = noticesFor(result);
-  const insufficient = result.verdict.level === "insufficient";
+  const scored = result.meta.model_source === "trained";
   const hasTrend = result.kd_trend?.length === 7;
 
   return (
@@ -177,7 +182,7 @@ function ResultState({ result, onEdit, onDownload, onShare, onCheckAnother, down
           ))}
         </ul>
       ) : null}
-      {insufficient ? null : (
+      {scored && (
         <div className={hasTrend ? "analysis__row" : "analysis__row analysis__row--pair"}>
           <InnerPanel title="Stat overview">
             <BehaviorRadar data={result.radar} />
@@ -221,6 +226,7 @@ function announcementFor({ stage, result, error, actionError }) {
     if (verdict.level === "insufficient") {
       return `Analysis complete. ${result.reasons?.[0]?.text || "More data is needed."}`;
     }
+    if (verdict.confidence == null) return [verdict.title, verdict.message, ...result.reasons.map(r => r.text)].join(". ");
     const headline = verdict.level === "clean" ? verdict.title : `${verdict.title}: ${verdict.label}`;
     return `Analysis complete. ${headline}. Model score ${Math.round(verdict.confidence)} percent.`;
   }

@@ -24,6 +24,9 @@ backend/app/data/raw/*
 !backend/app/data/raw/.gitkeep
 backend/app/data/processed/*
 !backend/app/data/processed/.gitkeep
+!backend/app/data/processed/train.csv
+!backend/app/data/processed/train_context.csv
+!backend/app/data/processed/edge_cases.csv
 .EasyOCR/
 backend/build/
 backend/*.egg-info/

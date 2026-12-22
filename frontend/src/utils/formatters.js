@@ -161,18 +161,18 @@ export function buildShareText(result) {
   lines.push("CheatCheck • Independent BGMI community analysis");
   if (result.meta?.model_source === "trained") lines.push("Model trained on simulated stats.");
   if (result.meta?.reviewed) lines.push("Stats reviewed manually.");
-  if (result.meta?.ratio_label === "F/D") lines.push("The model uses F/D as an estimate for K/D.");
+  if (result.meta?.model_source === "rule") lines.push("Community rule triggered. Model skipped.");
 
   const { verdict } = result;
   if (verdict.level === "insufficient") {
-    lines.push(verdict.title, result.reasons?.[0]?.text || "No verdict was issued.");
+    lines.push(verdict.title, verdict.message, result.reasons?.[0]?.text || "No verdict was issued.");
     return lines.join("\n");
   }
   const headline =
     verdict.level === "clean"
       ? verdict.title
       : `${verdict.title}: ${verdict.label}`;
-  const confidence = Number.isFinite(Number(verdict.confidence))
+  const confidence = Number.isFinite(verdict.confidence)
     ? `model score ${Math.round(Number(verdict.confidence))}%`
     : "";
   lines.push(headline + (confidence ? ` (${confidence})` : ""));
@@ -183,15 +183,22 @@ export function buildShareText(result) {
     `Recoil script ${formatPercent(probs.recoil_script, 0)}`,
     `Wallhack ${formatPercent(probs.wallhack, 0)}`,
   ].join(" | ");
-  lines.push(probLine);
+  if (result.probabilities) lines.push(probLine);
+  if (verdict.message) lines.push(verdict.message);
+  for (const reason of result.reasons || []) lines.push(reason.text);
 
   const stats = result.stats && typeof result.stats === "object" ? result.stats : {};
   const statLine = [
     `Matches ${formatNumber(stats.matches)}`,
     `${result.meta?.ratio_label || "K/D"} ${formatKD(stats.kd_ratio)}`,
-    `Headshot ${formatPercent(stats.headshot_pct, 1)}`,
+    `Headshot ${formatPercent(stats.headshot_pct, 2)}`,
   ].join(" | ");
   lines.push(statLine);
+  const extra = [];
+  if (isFiniteValue(stats.accuracy_pct)) extra.push("Accuracy " + formatPercent(stats.accuracy_pct, 2));
+  if (isFiniteValue(stats.avg_assists)) extra.push("Avg assists " + formatNumber(stats.avg_assists, 2));
+  if (isFiniteValue(stats.most_finishes)) extra.push("Most finishes " + formatNumber(stats.most_finishes));
+  if (extra.length) lines.push(extra.join(" | "));
 
   lines.push("Screening estimate only. Screenshot statistics cannot establish cheating.");
   return lines.join("\n");

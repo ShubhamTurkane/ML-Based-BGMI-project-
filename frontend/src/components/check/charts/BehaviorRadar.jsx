@@ -40,9 +40,9 @@ const HIT_RADIUS = 14;
 
 const STACKED_LABELS = {
   headshot_rate: ["Headshot Rate"],
-  reaction_time: ["Reaction", "Time"],
-  recoil_control: ["Recoil", "Control"],
-  kd_spike: ["K/D Spike"],
+  accuracy: ["Accuracy"],
+  win_rate: ["Win rate"],
+  top10_rate: ["Top 10"],
   damage_match: ["Damage/", "Match"],
 };
 

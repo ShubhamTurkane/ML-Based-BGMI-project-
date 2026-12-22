@@ -2,7 +2,6 @@ import CheatProbabilities from "./CheatProbabilities.jsx";
 import { clamp, formatPercent, verdictTone } from "../../../utils/formatters.js";
 
 const LONG_LABEL_LENGTH = 8;
-const INSUFFICIENT_MESSAGE = "Insufficient data for a reliable check.";
 
 function WarningIcon() {
   return (
@@ -30,7 +29,7 @@ export default function VerdictCard({ verdict, probabilities, compact = false, t
 
   const isInsufficient = verdict.level === "insufficient";
   const isClean = verdict.level === "clean";
-  const titleOnly = isClean || isInsufficient;
+  const titleOnly = isClean || verdict.confidence == null;
   const color = isInsufficient ? "amber" : verdictTone(verdict.level);
   const confidence = clamp(verdict.confidence, 0, 100);
   const confidenceText = formatPercent(confidence, 0);
@@ -48,42 +47,18 @@ export default function VerdictCard({ verdict, probabilities, compact = false, t
       ? "verdict-card__label verdict-card__label--long"
       : "verdict-card__label";
 
-  if (isInsufficient) {
-    const message = (
-      <p className="verdict-card__confidence">
-        <span className="verdict-card__confidence-label">{INSUFFICIENT_MESSAGE}</span>
-      </p>
-    );
-
-    if (compact) {
-      return (
-        <section className={classes} aria-label="Final verdict">
-          <h3 className="verdict-card__heading">Final verdict</h3>
-          <div className="verdict-card__badge">
-            <span className="verdict-card__badge-icon">
-              <Icon />
-            </span>
-            <span className="verdict-card__badge-text">{headline}</span>
-          </div>
-          {message}
-        </section>
-      );
-    }
-
+  if (verdict.confidence == null) {
     return (
       <section className={classes} aria-label="Verdict">
         <div className="verdict-card__surface">
-          <div className="verdict-card__grid">
-            <div className="verdict-card__zone verdict-card__zone--lead">
-              <span className="verdict-card__icon">
-                <Icon />
-              </span>
-              <div className="verdict-card__headline">
-                <p className={labelClass}>{bigLabel}</p>
-              </div>
+          <div className="verdict-card__zone verdict-card__zone--lead">
+            <span className="verdict-card__icon"><Icon /></span>
+            <div className="verdict-card__headline">
+              {!isInsufficient && <p className="verdict-card__title">Community rule</p>}
+              <p className={labelClass}>{bigLabel}</p>
             </div>
-            <div className="verdict-card__zone verdict-card__zone--meter">{message}</div>
           </div>
+          <p className="verdict-card__message">{verdict.message}</p>
         </div>
       </section>
     );
@@ -147,6 +122,7 @@ export default function VerdictCard({ verdict, probabilities, compact = false, t
             <CheatProbabilities probabilities={probabilities} tone={probabilityTone} />
           </div>
         </div>
+        <p className="verdict-card__message">{verdict.message}</p>
       </div>
     </section>
   );

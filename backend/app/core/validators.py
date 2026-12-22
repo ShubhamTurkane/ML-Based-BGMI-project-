@@ -5,6 +5,7 @@ from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 from app.config import get_settings
+from app.core.rules import MIN_MATCHES, hard_rules
 from app.schemas.analysis import AppError, RatioLabel
 
 register_heif_opener()
@@ -25,7 +26,10 @@ REQUIRED_FIELDS = ("matches", "kd_ratio", "headshot_pct")
 FIELD_RANGES: dict[str, tuple[float, float]] = {
     "kd_ratio": (0.0, 100.0),
     "headshot_pct": (0.0, 100.0),
-    "matches": (1.0, 200000.0),
+    "matches": (0.0, 200000.0),
+    "accuracy_pct": (0.0, 100.0),
+    "avg_assists": (0.0, 100.0),
+    "most_finishes": (0.0, 10000.0),
 }
 
 
@@ -162,6 +166,8 @@ def ensure_sufficient(
     stats: dict[str, float | None], ratio_label: RatioLabel = "K/D", *,
     invalid_optional: tuple[str, ...] = (),
 ) -> None:
+    if stats.get("matches") is not None and (stats["matches"] < MIN_MATCHES or hard_rules(stats, ratio_label)):
+        return
     missing = [field_name for field_name in REQUIRED_FIELDS if stats.get(field_name) is None]
     if missing or invalid_optional:
         raise AppError(

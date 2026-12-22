@@ -18,6 +18,7 @@ const IMPUTED_LABELS = {
   wins: "Wins",
   top10: "Top 10",
   damage: "Damage",
+  accuracy_pct: "Accuracy",
 };
 
 function RefreshIcon() {
@@ -49,15 +50,24 @@ function ratio(part, whole) {
   return (top / bottom) * 100;
 }
 
+function extraStats(source) {
+  return [
+    { key: "accuracy", label: "Accuracy", value: formatPercent(source.accuracy_pct, 2) },
+    { key: "assists", label: "Avg assists", value: formatNumber(source.avg_assists, 2) },
+    { key: "peak", label: "Most finishes", value: formatNumber(source.most_finishes) },
+  ];
+}
+
 function overviewTiles(stats, meta) {
   const source = stats || {};
   return [
     { key: "matches", label: "Matches", value: formatNumber(source.matches), accent: false },
     { key: "kd", label: `${meta?.ratio_label || "K/D"} Ratio`, value: formatKD(source.kd_ratio), accent: true },
-    { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 1), accent: true },
+    { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 2), accent: true },
     { key: "wins", label: "Wins", value: formatNumber(source.wins), accent: false },
     { key: "top10", label: "Top 10", value: formatNumber(source.top10), accent: false },
     { key: "damage", label: "Damage", value: formatNumber(source.damage, 1), accent: false },
+    ...extraStats(source),
   ];
 }
 
@@ -94,10 +104,11 @@ function statisticRows(stats, meta) {
   return [
     { key: "matches", label: "Matches", value: formatNumber(source.matches) },
     { key: "kd", label: `${meta?.ratio_label || "K/D"} ratio`, value: formatNumber(source.kd_ratio, 2) },
-    { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 1) },
+    { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 2) },
     { key: "wins", label: "Wins", value: formatNumber(source.wins) },
     { key: "top10", label: "Top 10", value: formatNumber(source.top10) },
     { key: "damage", label: "Damage", value: formatNumber(source.damage, 1) },
+    ...extraStats(source),
     meta?.reviewed
       ? { key: "source", label: "Stats source", value: "Manually reviewed" }
       : { key: "ocr", label: "OCR confidence", value: confidence },

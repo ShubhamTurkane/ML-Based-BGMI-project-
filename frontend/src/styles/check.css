@@ -124,6 +124,18 @@
   .guide dd { margin-top: 6px; font-size: clamp(25px, 5.4cqw, 48px); font-weight: 600; }
   .guide h3 { font-size: 30px; }
   .guide p { max-width: 68ch; color: #ccc; margin-top: 6px; }
+  .verdict-card__message {
+    border-top: 1px solid #ffffff30;
+    padding: 14px 20px;
+    background: #0003;
+    color: white;
+    font-size: clamp(16px, 1.15vw, 20px);
+    line-height: 1.45;
+    font-weight: 500;
+  }
+  .stats-review .stats-review__ar { display: flex; align-items: center; gap: 10px; flex-direction: row; }
+  .stats-review .stats-review__ar input { width: 18px; height: 18px; accent-color: var(--color-yellow); }
+  .stats-review__hint { font-size: 15px; color: var(--color-muted); }
   .stats-review { border: 0; padding: 0; }
   .stats-review strong, .stats-review__image summary, .edit-stats .button { color: var(--color-yellow); }
   .stats-review__image summary { width: fit-content; cursor: pointer; font-weight: 500; }
@@ -142,6 +154,19 @@
 }
 
 @layer responsive {
+  /* Keep the full-bleed backdrop inside the viewport during orientation changes. */
+  #root { overflow-x: clip; }
+  .why__strip { flex-direction: column; }
+  .why__label { clip-path: none; padding: 10px 16px; }
+  .why__list { display: grid; grid-template-columns: 1fr 1fr; }
+  .why__item { overflow-wrap: anywhere; }
+  .why__item:nth-child(odd) { border-left: 0; }
+  .why__item:nth-child(n+3) { border-top: 1px solid var(--color-hairline-strong); }
+  .why__item:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .why__text { line-height: 1.45; }
+  @container why (max-width: 600px) {
+    .why__list { grid-template-columns: 1fr; }
+  }
   @media (max-width: 960px) {
     .check__grid { grid-template-columns: minmax(0, 1fr); }
     .check__head p { max-width: 57%; }

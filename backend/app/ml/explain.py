@@ -1,94 +1,18 @@
+"""Rank observed stats with SHAP when available, and state the actual values."""
 import logging
-import math
 import threading
+from collections.abc import Sequence
 from importlib.util import find_spec
-from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from app.config import get_settings
 from app.core.features import FEATURE_NAMES
-from app.ml.model import CHEAT_TYPES, CheatModel, heuristic_terms, vector_to_features
+from app.ml.model import CHEAT_TYPES, CheatModel
 
 logger = logging.getLogger(__name__)
-
-MAX_REASONS = 3
-MIN_CONTRIBUTION_TRAINED = 0.02
-MIN_CONTRIBUTION_HEURISTIC = 0.15
-JUMP_MIN_POINTS = 3
-JUMP_MIN_RATIO = 1.6
-JUMP_MIN_RISE = 1.0
-
-CLEAN_REASON: dict[str, str] = {
-    "key": "normal",
-    "icon": "crosshair",
-    "text": "Stats are within normal ranges.",
-}
-
-FEATURE_TO_REASON: dict[str, str] = {
-    "headshot_pct": "headshot",
-    "headshot_z": "headshot",
-    "estimated_reaction_ms": "reaction",
-    "kd_ratio": "kd",
-    "kd_z": "kd",
-    "recoil_control_pct": "recoil",
-    "damage_z": "damage",
-    "damage_per_match": "damage",
-    "top10_rate": "placement",
-    "win_rate": "placement",
-}
-
-REASON_CONTENT: dict[str, tuple[str, str]] = {
-    "headshot": ("crosshair", "Headshot rate far above normal."),
-    "reaction": ("bolt", "Short estimated reaction time based on K/D and headshots."),
-    "kd": ("trend", "K/D ratio far above normal."),
-    "recoil": ("crosshair", "High estimated recoil control based on aggregate stats."),
-    "damage": ("bolt", "Damage output far above normal."),
-    "placement": ("trend", "Placement consistency far above normal."),
-    "kd_jump": ("trend", "Sudden K/D jump in 2 days."),
-}
-
-
-def _num(values: Mapping[str, float], name: str, default: float) -> float:
-    try:
-        number = float(values.get(name, default))
-    except (TypeError, ValueError):
-        return default
-    return number if math.isfinite(number) else default
-
-
-GATES: dict[str, Callable[[Mapping[str, float]], bool]] = {
-    "headshot": lambda v: _num(v, "headshot_z", 0.0) >= 1.5,
-    "reaction": lambda v: _num(v, "estimated_reaction_ms", 210.0) <= 150.0,
-    "kd": lambda v: _num(v, "kd_z", 0.0) >= 1.5,
-    "recoil": lambda v: _num(v, "recoil_control_pct", 60.0) >= 80.0,
-    "damage": lambda v: _num(v, "damage_z", 0.0) >= 1.5,
-    "placement": lambda v: _num(v, "top10_rate", 0.25) >= 0.5
-    or _num(v, "win_rate", 0.05) >= 0.2,
-}
-
 _EXPLAINERS: dict[tuple[int, int], tuple[Any, Any]] = {}
 _EXPLAINER_LOCK = threading.Lock()
-
-
-def _reason(key: str) -> dict[str, str]:
-    icon, text = REASON_CONTENT[key]
-    return {"key": key, "icon": icon, "text": text}
-
-
-def _top_type(probs: Mapping[str, float]) -> tuple[str | None, float]:
-    best_type: str | None = None
-    best_score = -1.0
-    for cheat_type in CHEAT_TYPES:
-        try:
-            score = float(probs.get(cheat_type, 0.0))
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(score) and score > best_score:
-            best_type = cheat_type
-            best_score = score
-    return best_type, max(best_score, 0.0)
 
 
 def _get_explainer(model: CheatModel, index: int) -> Any:
@@ -134,97 +58,73 @@ def _shap_contributions(
     return {name: float(score) for name, score in zip(FEATURE_NAMES, row)}
 
 
-def _contributions(
-    model: CheatModel, vector: Sequence[float], cheat_type: str
-) -> tuple[dict[str, float], float]:
-    if model.source == "trained" and find_spec("shap") is not None:
-        try:
-            return _shap_contributions(model, vector, cheat_type), MIN_CONTRIBUTION_TRAINED
-        except Exception:
-            logger.warning("SHAP explanation failed; using z-score ranking", exc_info=True)
-    return (
-        heuristic_terms(vector_to_features(vector), cheat_type),
-        MIN_CONTRIBUTION_HEURISTIC,
-    )
+def highlights(stats, ratio_label, values):
+    points = {}
+    if stats["headshot_pct"] >= 25:
+        points["headshot_pct"] = f"{stats['headshot_pct']:g}% headshot rate"
+    if (stats.get("accuracy_pct") or 0) >= 25:
+        points["accuracy_pct"] = f"{stats['accuracy_pct']:g}% accuracy"
+    if stats["kd_ratio"] >= 10:
+        points["ratio"] = f"{stats['kd_ratio']:g} {ratio_label}"
+    if values["win_rate"] >= .50:
+        points["win_rate"] = f"{values['win_rate']:.1%} win rate"
+    return points
 
 
-def _reason_scores(
-    model: CheatModel,
-    vector: Sequence[float],
-    values: Mapping[str, float],
-    cheat_type: str,
-) -> dict[str, float]:
-    contributions, minimum = _contributions(model, vector, cheat_type)
-    totals: dict[str, float] = {}
-    for feature, contribution in contributions.items():
-        key = FEATURE_TO_REASON.get(feature)
-        if key is None:
-            continue
-        totals[key] = totals.get(key, 0.0) + contribution
-    return {
-        key: score
-        for key, score in totals.items()
-        if score >= minimum and GATES[key](values)
+def rate_context(rate):
+    if rate < 15:
+        return "This fits spray-heavy play."
+    if rate < 20:
+        return "This fits typical Classic play."
+    if rate < 25:
+        return "Skilled rifle players can reach this range."
+    return "Weapon choice can affect this rate."
+
+
+def explain(model, features, stats, top_type, score, threshold, highlights):
+    v = features.values
+    # Always distinguish the actual decision from contextual observations.
+    label = top_type.replace("_", " ")
+    decision = "reaches" if score >= threshold else "falls below"
+    reasons = [{"key": "model", "icon": "bolt",
+                "text": f"The highest category score ({score}%) {decision} the {threshold}% cutoff."}]
+    observations = {
+        "headshot_pct": f"Headshot rate is {v['headshot_pct']:g}% across {stats['matches']:g} matches. {rate_context(v['headshot_pct'])}",
+        "log_matches": f"The screenshot covers {stats['matches']} matches.",
     }
-
-
-def _kd_values(kd_trend: Sequence[Any] | None) -> list[float]:
-    if not kd_trend:
-        return []
-    numbers: list[float] = []
-    for item in kd_trend:
-        if isinstance(item, Mapping):
-            raw = item.get("kd")
-        else:
-            raw = getattr(item, "kd", item)
+    if stats.get("accuracy_pct") is not None:
+        observations["accuracy_pct"] = f"Accuracy is {v['accuracy_pct']:g}%."
+    if stats.get("wins") is not None:
+        observations["win_rate"] = f"{stats['wins']} wins in {stats['matches']} matches ({v['win_rate']:.1%})."
+    if stats.get("top10") is not None:
+        observations["top10_rate"] = f"Top 10 rate is {v['top10_rate']:.1%}."
+    if stats.get("damage") is not None:
+        observations["damage_per_match"] = f"Average damage is {v['damage_per_match']:,.1f} per match."
+    ratio = stats["kd_ratio"]
+    if v["low_support"]:
+        observations["low_support"] = f"Squad F/D is {ratio:g} with {stats['avg_assists']:g} assists per match."
+    if v["high_fd_wins"]:
+        observations["high_fd_wins"] = f"F/D of {ratio:g} accompanies a {v['win_rate']:.1%} win rate."
+    if v["ar_outlier"]:
+        observations["ar_outlier"] = "Reported sustained AR play has headshots or accuracy above 25%."
+    contributions = {}
+    if find_spec("shap") is not None:
         try:
-            number = float(raw)
-        except (TypeError, ValueError):
-            return []
-        if not math.isfinite(number):
-            return []
-        numbers.append(number)
-    return numbers
-
-
-def _has_sharp_jump(kd_trend: Sequence[Any] | None) -> bool:
-    numbers = _kd_values(kd_trend)
-    if len(numbers) < JUMP_MIN_POINTS:
-        return False
-    base = max(numbers[-3], 0.1)
-    latest = numbers[-1]
-    return latest / base >= JUMP_MIN_RATIO and latest - numbers[-3] >= JUMP_MIN_RISE
-
-
-def _explain(
-    model: CheatModel,
-    vector: Sequence[float],
-    values: Mapping[str, float],
-    probs: Mapping[str, float],
-    kd_trend: Sequence[Any] | None,
-) -> list[dict[str, str]]:
-    cheat_type, top_score = _top_type(probs)
-    if cheat_type is None or top_score < float(get_settings().suspicious_threshold):
-        return [dict(CLEAN_REASON)]
-    scores = _reason_scores(model, vector, values, cheat_type)
-    if _has_sharp_jump(kd_trend):
-        scores["kd_jump"] = max(scores.values()) * 0.95 if scores else 1.0
-    ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:MAX_REASONS]
-    if not ranked:
-        return [{"key": "review", "icon": "trend",
-                 "text": "The model flagged this combination of stats. Check the extracted values."}]
-    return [_reason(key) for key, _ in ranked]
-
-
-def explain(
-    model: CheatModel,
-    vector: Sequence[float],
-    values: Mapping[str, float],
-    probs: Mapping[str, float],
-    kd_trend: Sequence[Any] | None,
-) -> list[dict[str, str]]:
-    try:
-        return _explain(model, vector, values, probs, kd_trend)
-    except Exception:
-        logger.exception("Explanation failed")
-        return []
+            contributions = _shap_contributions(model, features.vector, top_type)
+        except Exception:
+            logger.warning("SHAP unavailable. Showing observed stats.", exc_info=True)
+    if highlights:
+        reasons.append({"key": "standout", "icon": "trend",
+                        "text": "Standout stats include " + ", ".join(highlights.values()) + "."})
+    # Prefer explicit interactions. Never describe an imputed baseline as measured.
+    order = sorted(observations, key=lambda k: (k in {"low_support", "high_fd_wins", "ar_outlier"},
+                                               abs(contributions.get(k, 0))), reverse=True)
+    for key in order:
+        if key in highlights and abs(contributions.get(key, 0)) < .005:
+            continue
+        text = observations[key]
+        if abs(contributions.get(key, 0)) >= .005:
+            direction = "raised" if contributions[key] > 0 else "lowered"
+            text += f" This {direction} the {label} score." if score >= threshold else f" This {direction} the top score."
+        reasons.append({"key": key, "icon": "crosshair", "text": text})
+    return reasons[:4]

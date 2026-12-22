@@ -3,10 +3,11 @@ import Hero from "../components/home/Hero.jsx";
 import HowItWorks from "../components/home/HowItWorks.jsx";
 
 const questions = [
-  ["Which screenshot should I upload?", "Open the player’s BGMI profile and select Statistics. Capture the full screen in landscape with matches played, F/D or K/D, and headshot rate visible. Include wins, Top 10 and average damage for a more complete check."],
-  ["What does the score mean?", "CheatCheck compares stats with simulated player profiles. The scores describe patterns in those examples. They cannot tell you the chance that a real player cheated. Reaction time and recoil control are estimates derived from the same stats."],
+  ["Which screenshot should I upload?", "Open the player’s BGMI profile and select Statistics. Capture the full screen in landscape with matches played, F/D or K/D, and headshot rate visible. Include accuracy, most finishes, average assists, wins, Top 10 and average damage when available."],
+  ["What does the score mean?", "CheatCheck compares stats with simulated player profiles. The scores describe patterns in those examples. They cannot tell you the chance that a real player cheated. A clean score is 100 minus the highest category score."],
+  ["Which community rules apply?", "At 20 matches, F/D of 35 or 80 finishes in one match triggers a flag. Accuracy of 30% counts from 25 matches. Headshots of 40% count from 51 matches. Each cutoff includes higher values. These are community estimates."],
   ["Why did I get a request to review stats?", "Small digits and decimal points can be hard to read. Open the screenshot preview and fill in the highlighted fields. You can also edit the stats after a scan."],
-  ["Why is there no result for some players?", "The model needs at least 20 matches. It also skips certain combinations of stats that are missing from its training data."],
+  ["Why is there no result for some players?", "Players need 20 matches. A community rule can then trigger a verdict without a model score. Check any flagged values for OCR errors."],
 ];
 
 export default function Home() {

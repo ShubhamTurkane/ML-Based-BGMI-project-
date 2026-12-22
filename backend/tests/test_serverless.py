@@ -94,7 +94,8 @@ def test_serverless_scan_and_pdf(monkeypatch):
             assert response.status_code == 200
             result = response.json()
             assert result["stats"] == dict(matches=284, kd_ratio=2.64, headshot_pct=12.5,
-                                           wins=14, top10=72, damage=485)
+                                           wins=14, top10=72, damage=485, ar_play=False,
+                                           accuracy_pct=None, most_finishes=None, avg_assists=None)
             assert result["meta"]["model_source"] == "trained"
             assert client.get("/api/health").json()["ocr_ready"]
             assert client.post("/api/report", json=result).content.startswith(b"%PDF")

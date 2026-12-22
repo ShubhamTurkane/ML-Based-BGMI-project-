@@ -56,11 +56,11 @@ META_KEYS = {
     "reviewed",
     "ratio_label",
 }
-STATS_KEYS = {"matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage"}
-RADAR_KEYS = ["headshot_rate", "reaction_time", "recoil_control", "kd_spike", "damage_match"]
-COMPARISON_KEYS = ["headshot_rate", "reaction_time", "recoil_control"]
+STATS_KEYS = {"avg_assists", "most_finishes", "accuracy_pct", "ar_play", "matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage"}
+RADAR_KEYS = ["headshot_rate", "accuracy", "win_rate", "top10_rate", "damage_match"]
+COMPARISON_KEYS = ["headshot_pct", "accuracy_pct"]
 COMPARISON_ITEM_KEYS = {"key", "label", "value", "unit", "normal", "fill", "estimated"}
-VERDICT_KEYS = {"level", "label", "title", "confidence"}
+VERDICT_KEYS = {"message", "level", "label", "title", "confidence"}
 REASON_KEYS = {"key", "icon", "text"}
 ICONS = {"crosshair", "bolt", "trend"}
 CHEAT_KEYS = {"aimbot", "recoil_script", "wallhack"}
@@ -195,26 +195,30 @@ def assert_contract_shape(body: dict[str, Any]) -> None:
     assert set(body["meta"]) == META_KEYS
     assert set(body["stats"]) == STATS_KEYS
 
-    assert [item["key"] for item in body["radar"]] == RADAR_KEYS
+    trained = body["meta"]["model_source"] == "trained"
+    assert [item["key"] for item in body["radar"]] == (RADAR_KEYS if trained else [])
     for item in body["radar"]:
         assert set(item) == {"key", "label", "value"}
         assert 0 <= item["value"] <= 100
 
-    assert [item["key"] for item in body["comparison"]] == COMPARISON_KEYS
+    assert [item["key"] for item in body["comparison"]] == (
+        [key for key in COMPARISON_KEYS if body["stats"][key] is not None] if trained else [])
     for item in body["comparison"]:
         assert set(item) == COMPARISON_ITEM_KEYS
         assert item["unit"] in {"%", "ms"}
         assert 0 <= item["fill"] <= 1
         assert isinstance(item["estimated"], bool)
 
-    assert set(body["probabilities"]) == CHEAT_KEYS
-    assert all(0 <= score <= 100 for score in body["probabilities"].values())
-
     assert set(body["verdict"]) == VERDICT_KEYS
-    assert body["verdict"]["level"] in {"cheat", "suspicious", "clean", "insufficient"}
-    assert 0 <= body["verdict"]["confidence"] <= 100
-
-    assert len(body["reasons"]) <= 3
+    assert body["verdict"]["level"] in {"cheat", "clean", "insufficient"}
+    assert body["verdict"]["message"]
+    if trained:
+        assert set(body["probabilities"]) == CHEAT_KEYS
+        assert all(0 <= score <= 100 for score in body["probabilities"].values())
+        assert 0 <= body["verdict"]["confidence"] <= 100
+    else:
+        assert body["probabilities"] is body["verdict"]["confidence"] is None
+    assert 1 <= len(body["reasons"]) <= 4
     for reason in body["reasons"]:
         assert set(reason) == REASON_KEYS
         assert reason["icon"] in ICONS
@@ -230,7 +234,7 @@ def valid_analysis_payload() -> dict[str, Any]:
             "game_mode": "Squad",
             "region": "Asia",
             "perspective": "Classic (TPP)",
-            "model_source": "heuristic",
+            "model_source": "trained",
             "low_sample": False,
             "imputed_fields": [],
             "ocr_mean_confidence": 0.91,
@@ -284,6 +288,7 @@ def valid_analysis_payload() -> dict[str, Any]:
         ],
         "probabilities": {"aimbot": 84, "recoil_script": 38, "wallhack": 9},
         "verdict": {
+            "message": "Please play fair.",
             "level": "cheat",
             "label": "AIMBOT",
             "title": "SUSPECTED CHEAT",
@@ -314,11 +319,10 @@ def make_client(
             "WARMUP_OCR": "false",
             "RATE_LIMIT_PER_MINUTE": 1000,
             "MAX_UPLOAD_MB": 8,
-            "MODEL_PATH": str(tmp_path / "missing" / "model.joblib"),
+            "MODEL_PATH": "app/ml/artifacts/model.joblib",
             "DAMAGE_FIELD_MODE": "average",
             "CHEAT_THRESHOLD": 70,
             "SUSPICIOUS_THRESHOLD": 45,
-            "MIN_MATCHES_FOR_CONFIDENCE": 30,
         }
         environment.update(overrides)
         for name, value in environment.items():
@@ -344,7 +348,7 @@ def test_health_reports_status(client: TestClient) -> None:
     assert set(body) == {"status", "ocr_ready", "model_source", "version"}
     assert body["status"] == "ok"
     assert isinstance(body["ocr_ready"], bool)
-    assert body["model_source"] == "heuristic"
+    assert body["model_source"] == "trained"
     assert body["version"] == "1.0.0"
 
 
@@ -383,7 +387,7 @@ def test_example_stats_return_full_contract_response(
     assert body["meta"]["game_mode"] == "Squad"
     assert body["meta"]["region"] == "Asia"
     assert body["meta"]["perspective"] == "Classic (TPP)"
-    assert body["meta"]["model_source"] == "heuristic"
+    assert body["meta"]["model_source"] == "rule"
     assert body["meta"]["low_sample"] is False
     assert body["meta"]["imputed_fields"] == []
     assert body["meta"]["ocr_mean_confidence"] == pytest.approx(CONFIDENCE, abs=0.01)
@@ -393,21 +397,13 @@ def test_example_stats_return_full_contract_response(
         "headshot_pct": 78.4,
         "wins": 112,
         "top10": 215,
-        "damage": 2573,
+        "damage": 2573, "avg_assists": None, "accuracy_pct": None, "most_finishes": None, "ar_play": False,
     }
     assert body["kd_trend"] is None
 
-    probabilities = body["probabilities"]
-    assert max(probabilities, key=lambda name: probabilities[name]) == "aimbot"
-    assert probabilities["aimbot"] >= 80
-    assert body["verdict"] == {
-        "level": "cheat",
-        "label": "AIMBOT",
-        "title": "SUSPECTED CHEAT",
-        "confidence": probabilities["aimbot"],
-    }
-    assert 1 <= len(body["reasons"]) <= 3
-    assert "Headshot rate far above normal." in [reason["text"] for reason in body["reasons"]]
+    assert body["verdict"]["level"] == "cheat"
+    assert body["verdict"]["label"] == "HARD RULE"
+    assert [r["key"] for r in body["reasons"]] == ["headshot_pct"]
 
 
 def test_typical_stats_return_clean_verdict(
@@ -419,14 +415,11 @@ def test_typical_stats_return_clean_verdict(
     body = response.json()
     assert_contract_shape(body)
     top = max(body["probabilities"].values())
-    assert top < 45
-    assert body["verdict"] == {
-        "level": "clean",
-        "label": "NONE",
-        "title": "NO CHEAT DETECTED",
-        "confidence": 100 - top,
-    }
-    assert [reason["text"] for reason in body["reasons"]] == ["Stats are within normal ranges."]
+    assert top < 70
+    assert body["verdict"]["level"] == "clean"
+    assert body["verdict"]["confidence"] == 100 - top
+    assert "25% headshot rate" in body["verdict"]["message"]
+    assert body["reasons"][0]["key"] == "model"
 
 
 def test_defaults_apply_when_options_are_omitted(
@@ -619,13 +612,13 @@ def test_missing_headshot_reports_insufficient_stats(
 def test_missing_kd_reports_insufficient_stats(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    use_tokens(monkeypatch, stats_tokens(without(EXAMPLE_ROWS, "K/D Ratio")))
+    use_tokens(monkeypatch, stats_tokens(without(TYPICAL_ROWS, "K/D Ratio")))
     response = post_analyze(client, encode(noise_image(), "PNG"))
     assert response.status_code == 422
     detail = error_detail(response)
     assert detail["code"] == "insufficient_stats"
     assert "kd_ratio" in detail["missing_fields"]
-    assert detail["partial_stats"]["matches"] == 284
+    assert detail["partial_stats"]["matches"] == 300
     assert "kd_ratio" not in detail["partial_stats"]
     review = {"stats": {**detail["partial_stats"], "kd_ratio": 3.48}, "ratio_label": "F/D"}
     response = client.post("/api/review", json=review)
@@ -635,12 +628,12 @@ def test_missing_kd_reports_insufficient_stats(
     assert result["meta"]["reviewed"] is True
     assert result["meta"]["ocr_mean_confidence"] is None
     assert result["meta"]["ratio_label"] == "F/D"
-    assert result["stats"] == review["stats"]
+    assert all(result["stats"][k] == v for k, v in review["stats"].items())
     assert client.post("/api/report", json=result).content.startswith(b"%PDF")
 
 
 @pytest.mark.parametrize("bad", [
-    {"matches": 0}, {"matches": 1.5}, {"wins": 81}, {"kd_ratio": -1}, {"wins": 10, "top10": 8},
+    {"matches": -1}, {"matches": 1.5}, {"most_finishes": 1.5}, {"avg_assists": -1}, {"accuracy_pct": 101}, {"wins": 81}, {"kd_ratio": -1}, {"wins": 10, "top10": 8},
     {"top10": 85}, {"headshot_pct": 101}, {"damage": -1}, {"matches": True},
 ])
 def test_review_rejects_invalid_stats(client: TestClient, bad: dict) -> None:
@@ -678,7 +671,7 @@ def test_no_readable_text_reports_every_missing_field(
 
 
 def test_conflicting_optional_values_prompt_review_before_imputation(client, monkeypatch):
-    rows = EXAMPLE_ROWS[:3] + [("Wins", "10"), ("Top 10", "7"), ("Avg Damage", "13318")]
+    rows = TYPICAL_ROWS[:3] + [("Wins", "10"), ("Top 10", "7"), ("Avg Damage", "13318")]
     use_tokens(monkeypatch, stats_tokens(rows))
     response = post_analyze(client, encode(noise_image(), "PNG"))
     assert response.status_code == 422
@@ -687,13 +680,13 @@ def test_conflicting_optional_values_prompt_review_before_imputation(client, mon
     assert set(detail["partial_stats"]) == {"matches", "kd_ratio", "headshot_pct"}
     reviewed = client.post("/api/review", json={"stats": detail["partial_stats"], "ratio_label": "K/D"})
     assert reviewed.status_code == 200
-    assert set(reviewed.json()["meta"]["imputed_fields"]) == {"wins", "top10", "damage"}
+    assert set(reviewed.json()["meta"]["imputed_fields"]) == {"wins", "top10", "damage", "accuracy_pct"}
 
 
 def test_optional_stats_missing_are_imputed_and_reported(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rows = EXAMPLE_ROWS[:3]
+    rows = TYPICAL_ROWS[:3]
     use_tokens(monkeypatch, stats_tokens(rows))
     response = post_analyze(client, encode(noise_image(), "PNG"))
     assert response.status_code == 200
@@ -702,7 +695,7 @@ def test_optional_stats_missing_are_imputed_and_reported(
     assert body["stats"]["wins"] is None
     assert body["stats"]["top10"] is None
     assert body["stats"]["damage"] is None
-    assert len(body["meta"]["imputed_fields"]) == 3
+    assert len(body["meta"]["imputed_fields"]) == 4
 
 
 def test_low_sample_returns_need_more_data(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -715,27 +708,17 @@ def test_low_sample_returns_need_more_data(client: TestClient, monkeypatch: pyte
     assert body["verdict"]["level"] == "insufficient"
     assert body["verdict"]["title"] == "NEED MORE DATA"
     assert body["verdict"]["label"] == "NONE"
-    assert body["verdict"]["confidence"] == 0
-    assert all(score == 0 for score in body["probabilities"].values())
+    assert body["verdict"]["confidence"] is body["probabilities"] is None
     assert body["reasons"] and body["reasons"][0]["key"] == "low_sample"
 
 
-@pytest.mark.parametrize("kd,hs,abstain", [("20.00", "20%", True), ("39.99", "15%", True),
-                                            ("71.28", "15.8%", True), ("7.29", "69%", True),
-                                            ("54.80", "68.8%", False),
-                                            ("40.00", "20%", False), ("25.00", "21%", False)])
-def test_unrepresented_stats_do_not_get_a_verdict(make_client, monkeypatch, kd, hs, abstain):
-    client = make_client(MODEL_PATH="app/ml/artifacts/model.joblib")
-    use_tokens(monkeypatch, stats_tokens([("Matches", "200"), ("K/D Ratio", kd), ("Headshot %", hs)]))
-    response = post_analyze(client, encode(noise_image(), "PNG"))
-    assert response.status_code == 200
-    result = response.json()
-    assert result["meta"]["model_source"] == "trained"
-    assert result["meta"]["low_sample"] is False
-    assert (result["verdict"]["level"] == "insufficient") == abstain
-    if abstain:
-        assert result["reasons"][0]["key"] == "training_gap"
-        assert client.post("/api/report", json=result).content.startswith(b"%PDF")
+def test_missing_model_cannot_fabricate_a_verdict(make_client, tmp_path):
+    client = make_client(MODEL_PATH=str(tmp_path / "missing.joblib"))
+    assert client.get("/api/health").json()["model_source"] == "unavailable"
+    response = client.post("/api/review", json={"ratio_label": "F/D", "stats": {
+        "matches": 70, "kd_ratio": 6, "headshot_pct": 17}})
+    assert response.status_code == 503
+    assert error_detail(response)["code"] == "internal_error"
 
 
 def test_seven_day_history_becomes_kd_trend(
@@ -748,7 +731,7 @@ def test_seven_day_history_becomes_kd_trend(
     assert_contract_shape(body)
     assert [point["day"] for point in body["kd_trend"]] == [f"D{index}" for index in range(1, 8)]
     assert [point["kd"] for point in body["kd_trend"]] == pytest.approx(KD_HISTORY)
-    assert "Sudden K/D jump in 2 days." in [reason["text"] for reason in body["reasons"]]
+    assert [r["key"] for r in body["reasons"]] == ["headshot_pct"]
 
 
 def test_ocr_failure_uses_error_contract(
@@ -815,6 +798,7 @@ def test_report_handles_sparse_payload_and_hostile_filename(client: TestClient) 
         "label": "NONE",
         "title": "NO CHEAT DETECTED",
         "confidence": 96,
+        "message": "Great work!",
     }
     payload["probabilities"] = {"aimbot": 4, "recoil_script": 4, "wallhack": 1}
     payload["meta"]["imputed_fields"] = ["wins", "top10", "damage"]
@@ -848,3 +832,49 @@ def test_rate_limit_returns_429_after_limit(make_client: Callable[..., TestClien
     assert client.get("/api/health", headers=headers).status_code == 200
     other = client.post("/api/analyze", headers={"X-Forwarded-For": "203.0.113.51"})
     assert other.status_code != 429
+
+
+@pytest.mark.parametrize("matches", [0, 1, 19, 20, 24, 25, 50, 51])
+def test_review_priority_and_rule_pdf(client, matches, monkeypatch):
+    def forbidden():
+        raise AssertionError("Model must not load on a short circuit")
+    monkeypatch.setattr("app.services.analysis_service.load_model", forbidden)
+    stats = dict(matches=matches, kd_ratio=35, headshot_pct=.4, accuracy_pct=.3, most_finishes=80)
+    response = client.post("/api/review", json={"stats": stats, "ratio_label": "F/D"})
+    assert response.status_code == 200
+    body = response.json()
+    assert_contract_shape(body)
+    assert body["stats"]["accuracy_pct"] == 30 and body["stats"]["headshot_pct"] == 40
+    assert body["probabilities"] is None and body["verdict"]["confidence"] is None
+    if matches < 20:
+        assert body["verdict"]["title"] == "NEED MORE DATA"
+        assert [r["key"] for r in body["reasons"]] == ["low_sample"]
+    else:
+        assert body["verdict"]["title"] == "CHEATER"
+        expected = {"kd_ratio", "most_finishes"}
+        if matches >= 25:
+            expected.add("accuracy_pct")
+        if matches > 50:
+            expected.add("headshot_pct")
+        assert {r["key"] for r in body["reasons"]} == expected
+    assert client.post("/api/report", json=body).content.startswith(b"%PDF")
+
+
+def test_missing_values_and_explicit_units(client):
+    def review(stats):
+        return client.post("/api/review", json={"stats": stats, "ratio_label": "F/D", "percentage_unit": "percent"})
+    assert review({"matches": 12}).json()["meta"]["model_source"] == "none"
+    assert review({"matches": 20, "most_finishes": 80}).json()["meta"]["model_source"] == "rule"
+    assert review({"matches": 22}).status_code == 422
+    result = review(dict(matches=66, kd_ratio=2, headshot_pct=.4, accuracy_pct=.3)).json()
+    assert result["stats"]["headshot_pct"] == .4 and result["meta"]["model_source"] == "trained"
+
+
+def test_ocr_rule_with_missing_core_and_lost_decimal_review(client, monkeypatch):
+    use_tokens(monkeypatch, stats_tokens([("Matches", "25"), ("Accuracy", "0.3")]))
+    response = post_analyze(client, encode(noise_image(), "PNG"))
+    assert response.json()["meta"]["model_source"] == "rule"
+    use_tokens(monkeypatch, stats_tokens(TYPICAL_ROWS + [("Accuracy", "300")]))
+    failed = post_analyze(client, encode(noise_image(), "PNG"))
+    assert failed.status_code == 422
+    assert "accuracy_pct" in error_detail(failed)["missing_fields"]

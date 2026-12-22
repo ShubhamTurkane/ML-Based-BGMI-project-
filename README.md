@@ -2,11 +2,9 @@
 
 CheatCheck-BGMI is a web app that looks at a screenshot of a BGMI player's stats and gives an **indicative** fair-play analysis.
 
-You upload a stats screenshot. The backend reads the numbers from the picture (OCR), turns them into features, scores three cheat types (aimbot, recoil script, wallhack) with a scikit-learn model, explains the score with SHAP or a rule-based ranking, and returns a verdict. The frontend shows the result in a dark, yellow-accented gaming UI with two pages: **Home** and **Check Player**. You can also download the result as a PDF report.
+The app reads a BGMI statistics screenshot, checks the community rules, and uses a trained model for the remaining profiles. Review the extracted numbers in the browser and download a PDF with the decision and reasons.
 
-> **Indicative, not proof.** A score is a pattern match on a handful of numbers. It can be wrong. Never accuse or ban anyone based on this tool alone.
-
-> **Unofficial fan project.** Not affiliated with or endorsed by KRAFTON or BGMI; BGMI and KRAFTON are trademarks of their owners.
+> **Independent community project.** CheatCheck has no affiliation with KRAFTON or BGMI. The training data is synthetic. A result can be wrong and cannot establish cheating. Never penalize a player from this screen alone.
 
 ## Screenshots
 
@@ -18,34 +16,11 @@ The examples below use fictional stats. [See the dataset audit and evaluation pl
 
 ## How it works
 
-```
-Raster screenshot (first frame or page)
-   |
-   v
-Validate file (type, size, dimensions, not blank)        core/validators.py
-   |
-   v
-OCR with EasyOCR or Tesseract, up to two passes              core/ocr.py
-   |
-   v
-Parse stats from the text (matches, K/D or F/D, headshot %, core/parser.py
-wins, top 10, damage, optional 7-day K/D)
-   |
-   v
-Build features + estimates                                core/features.py
-   |
-   v
-Score three cheat types                                   ml/model.py
-(trained model if present, otherwise heuristic)
-   |
-   v
-Explain the top reasons (SHAP or z-score ranking)         ml/explain.py
-   |
-   v
-Verdict + JSON response  ->  React UI  ->  optional PDF   services/*.py
-```
-
-In plain words: the server reads the numbers off the picture, compares them with what a typical player looks like, and turns the difference into three percentages. The biggest percentage decides the verdict.
+1. Validate the raster upload and extract text with EasyOCR or Tesseract.
+2. Parse matching labels and values. Review uncertain readings in the browser.
+3. With fewer than 20 matches, return **NEED MORE DATA**. With 20 or more, apply the four [community rules](docs/DATASET.md). Both paths bypass the model and return no scores.
+4. For remaining profiles, a multi-output random forest scores three categories. SHAP ranks observed inputs when available. The serverless build lists the cutoff and observed stats without SHAP.
+5. Display the verdict, rotating message and main reasons in React. Copy the summary or download a PDF.
 
 ## Project structure
 
@@ -71,6 +46,7 @@ CheatCheck-BGMI/
 │       ├── core/
 │       │   ├── ocr.py
 │       │   ├── parser.py
+│       │   ├── rules.py
 │       │   ├── validators.py
 │       │   └── features.py
 │       ├── ml/
@@ -83,8 +59,11 @@ CheatCheck-BGMI/
 │       │   └── analysis.py
 │       ├── services/
 │       │   ├── analysis_service.py
+│       │   ├── verdict_messages.py
 │       │   └── report_service.py
 │       ├── data/
+│       │   ├── generate_dataset.py
+│       │   ├── sanity_predictions.py
 │       │   ├── raw/
 │       │   │   └── .gitkeep
 │       │   └── processed/
@@ -219,14 +198,14 @@ Base URL locally: `http://localhost:8000`.
 ### `GET /api/health`
 
 ```json
-{"status":"ok","ocr_ready":true,"model_source":"heuristic","version":"1.0.0"}
+{"status":"ok","ocr_ready":true,"model_source":"trained","version":"1.0.0"}
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `status` | Always `"ok"` when the server is up |
 | `ocr_ready` | `true` once the configured OCR reader has initialized on this instance |
-| `model_source` | `"trained"` if a trained model artifact was loaded, otherwise `"heuristic"` |
+| `model_source` | `"trained"` if a trained model artifact was loaded, otherwise `"unavailable"` |
 | `version` | App version |
 
 ### `POST /api/analyze`
@@ -249,72 +228,25 @@ curl -F "file=@player_stats.png" -F "game_mode=Squad" -F "region=Asia" \
      -F "perspective=Classic (TPP)" http://localhost:8000/api/analyze
 ```
 
-Response (`AnalysisResponse`):
+The response includes the analysis ID and time, filename, metadata, stats, optional K/D trend, charts, probabilities, verdict and reasons. The ratio label in `meta.ratio_label` identifies the meaning of the legacy `stats.kd_ratio` field.
 
-```json
-{
-  "analysis_id": "a1b2c3d4e5f6",
-  "created_at": "2026-11-07T05:00:00Z",
-  "scan_time_seconds": 2.3,
-  "filename": "player_stats.png",
-  "meta": {
-    "game_mode": "Squad",
-    "region": "Asia",
-    "perspective": "Classic (TPP)",
-    "model_source": "heuristic",
-    "low_sample": false,
-    "imputed_fields": [],
-    "ocr_mean_confidence": 0.91
-  },
-  "stats": {"matches": 284, "kd_ratio": 12.6, "headshot_pct": 78.4, "wins": 112, "top10": 215, "damage": 2573},
-  "radar": [{"key": "headshot_rate", "label": "Headshot Rate", "value": 78}],
-  "comparison": [{"key": "headshot_rate", "label": "Headshot Rate", "value": 76.8, "unit": "%", "normal": 25, "fill": 0.768, "estimated": false}],
-  "kd_trend": null,
-  "probabilities": {"aimbot": 84, "recoil_script": 38, "wallhack": 9},
-  "verdict": {"level": "cheat", "label": "AIMBOT", "title": "SUSPECTED CHEAT", "confidence": 84},
-  "reasons": [{"key": "headshot", "icon": "crosshair", "text": "Headshot rate far above normal."}]
-}
-```
+| Source in `meta.model_source` | Decision | Scores |
+| --- | --- | --- |
+| `none` | Under 20 matches, level `insufficient` | Null |
+| `rule` | One or more rules triggered, level `cheat` | Null |
+| `trained` | Highest rounded score reaches 70 by default, level `cheat`. Otherwise `clean` | Three synthetic model scores from 0 to 100 |
 
-| Field | Meaning |
-| --- | --- |
-| `analysis_id` | 12 hex characters, unique per analysis |
-| `created_at` | ISO-8601 UTC time |
-| `scan_time_seconds` | Total server time for the request |
-| `filename` | Cleaned name of the uploaded file |
-| `meta.model_source` | `"trained"` or `"heuristic"` |
-| `meta.low_sample` | `true` when the player has fewer than `MIN_MATCHES_FOR_CONFIDENCE` matches (no verdict is issued) |
-| `meta.imputed_fields` | Optional stats that were not found and were filled with typical values (any of `wins`, `top10`, `damage`) |
-| `meta.ocr_mean_confidence` | Average OCR confidence, 0 to 1, or `null` for manual review |
-| `meta.ratio_label` | `K/D` or `F/D`. When only F/D is available, the model uses it as an estimate for its K/D input (`stats.kd_ratio`). |
-| `meta.reviewed` | `true` for manually submitted stats |
-| `stats` | Numbers read from the screenshot or reviewed by the user. `wins`, `top10`, `damage` can be `null`. Damage can have a fractional part. |
-| `radar` | Five axes, each 0 to 100 (`headshot_rate`, `reaction_time`, `recoil_control`, `kd_spike`, `damage_match`) |
-| `comparison` | Player value vs a typical player for headshot rate, reaction time (ms), recoil control. `fill` is the bar length (0 to 1). `estimated: true` means the value is derived, not read |
-| `kd_trend` | Seven `{day, kd}` points, or `null` when the screenshot did not contain seven daily values |
-| `probabilities` | Integer 0 to 100 for `aimbot`, `recoil_script`, `wallhack` |
-| `verdict` | See below |
-| `reasons` | 0 to 3 items. `icon` is `crosshair`, `bolt` or `trend` |
-
-**How the verdict is chosen.** Take the highest of the three probabilities.
-
-| Top probability | `level` | `title` | `label` | `confidence` |
-| --- | --- | --- | --- | --- |
-| 70 or more | `cheat` | `SUSPECTED CHEAT` | `AIMBOT`, `RECOIL SCRIPT` or `WALLHACK` | the top probability |
-| 45 to 69 | `suspicious` | `SUSPICIOUS ACTIVITY` | same as above | the top probability |
-| below 45 | `clean` | `NO CHEAT DETECTED` | `NONE` | 100 minus the top probability |
-
-The two thresholds can be changed with `CHEAT_THRESHOLD` and `SUSPICIOUS_THRESHOLD`. The percentages are model scores. They have no calibration against real-player outcomes. Below the minimum match count or in the [documented training gap](docs/DATASET.md), `level` is `insufficient`, `title` is `NEED MORE DATA`, and the zero scores stand for a withheld result. Check `reasons` for details.
+Read `verdict.message` and `reasons` on every path. When the model is skipped, `verdict.confidence` and `probabilities` are both null. When scored, confidence shows the highest score for a flag or its complement for a clean result. These values are uncalibrated. The client sends the last displayed line in the optional `previous_message` field to avoid immediate repeats across workers.
 
 ### `POST /api/review`
 
 If a scan returns `insufficient_stats`, Check Player pre-fills the review form using `detail.partial_stats` and `detail.ratio_label`. Check the ratio label and supply the missing values. The browser sends only JSON for review and keeps the screenshot local during this step.
 
 ```json
-{"ratio_label":"F/D","stats":{"matches":120,"kd_ratio":3.75,"headshot_pct":14.5,"wins":18,"top10":65,"damage":612.7}}
+{"ratio_label":"F/D","percentage_unit":"percent","stats":{"matches":120,"kd_ratio":3.75,"headshot_pct":14.5,"accuracy_pct":15.8,"avg_assists":2.2,"most_finishes":20,"ar_play":false,"wins":18,"top10":65,"damage":612.7}}
 ```
 
-Enter the headshot percentage in percentage points. The optional fields `filename`, `game_mode`, `region` and `perspective` go alongside `stats`. The response uses the same scoring rules and schema as an automatic scan. F/D and K/D can differ, and the simulated training data does not validate this substitution for real players.
+The browser sends percentages in percentage points. See [units and missing fields](docs/DATASET.md#features-and-missing-data) for fraction handling. Select sustained AR play only when the weapon history is known. Optional filename, game mode, region and perspective are top-level fields. F/D rules never use K/D.
 
 ### `POST /api/report`
 
@@ -349,7 +281,7 @@ Every error has the same shape:
 | `insufficient_stats` | 422 | A required value is unreadable or a detected field is inconsistent. Check `missing_fields` and retain `partial_stats` |
 | `invalid_request` | 422 | Missing field, bad `game_mode` / `region` / `perspective`, or a bad report body |
 | `rate_limited` | 429 | Too many requests |
-| `internal_error` | 500 | Unexpected server error |
+| `internal_error` | 500 or 503 | Unexpected error or unavailable trained model |
 
 ### Backend environment variables
 
@@ -371,86 +303,14 @@ All of these are optional. Copy `backend/.env.example` to `backend/.env` and cha
 | `RATE_LIMIT_PER_MINUTE` | `20` | See Rate limit above |
 | `MODEL_PATH` | `app/ml/artifacts/model.joblib` | Where the trained model is loaded from |
 | `CHEAT_THRESHOLD` | `70` | Verdict `cheat` starts here. Must be higher than `SUSPICIOUS_THRESHOLD` |
-| `SUSPICIOUS_THRESHOLD` | `45` | Verdict `suspicious` starts here |
+| `SUSPICIOUS_THRESHOLD` | `45` | Highlight elevated category scores. Does not create a separate verdict. |
 | `DAMAGE_FIELD_MODE` | `average` | `average` if the screenshot shows damage per match, `total` if it shows lifetime damage |
-| `MIN_MATCHES_FOR_CONFIDENCE` | `20` | The trainer filters smaller samples and the API withholds the verdict |
 
-## The heuristic fallback and how training replaces it
+## Training and limitations
 
-### Before training
+Read [the dataset guide](docs/DATASET.md) for the generator, exact decision boundaries, data files, training commands, holdout results and limitations. The default generator preserves the original training columns and writes a matching context file. Use both together. Rebuild the model with the same damage units as the server and restart the API after replacing artifacts.
 
-You do not need a dataset to run the app. When there is no trained model file, the backend uses a **heuristic**: a fixed, hand-written scoring rule. It works like a checklist with weights, then squashes the total into a 0 to 100 percentage:
-
-- **Aimbot** goes up with a very high headshot rate, a very high K/D, and a very fast estimated reaction time.
-- **Recoil script** goes up with near-perfect estimated recoil control and very high damage per match.
-- **Wallhack** goes up with a very high top 10 rate, a very high win rate and a very high K/D.
-
-The same input always gives the same output (it is deterministic). The response says `"model_source": "heuristic"`, and so does `/api/health`.
-
-### After training
-
-When a trained model exists, the backend loads it automatically and the response says `"model_source": "trained"`. Where installed, SHAP estimates how much each stat affected the score. The lightweight Vercel package uses rule-based explanations for the same classifier.
-
-The backend loads the model once, the first time it is needed. **Restart the server after training** so it picks up the new files.
-
-The model is safe to swap in: if the saved file cannot be loaded, or it was trained on a different feature list than the current code uses, the backend logs a warning and keeps using the heuristic.
-
-### Training data schema
-
-The bundled model was trained on 3,000 simulated profiles. Use the [dataset guide](docs/DATASET.md) to generate the CSV or merge independently labelled records.
-
-| Column | Required | Type | Notes |
-| --- | --- | --- | --- |
-| `matches` | yes | integer | Integer from `MIN_MATCHES_FOR_CONFIDENCE` through 200000 |
-| `kd_ratio` | yes | number | Between 0 and 100 |
-| `headshot_pct` | yes | number | Between 0 and 100 |
-| `wins` | no | integer | Not more than `matches` |
-| `top10` | no | integer | Not more than `matches` |
-| `damage` | no | number | Meaning depends on `DAMAGE_FIELD_MODE`. In `average` mode it is damage per match, between 0 and 5000 |
-| `aimbot` | yes | 0 or 1 | Label |
-| `recoil_script` | yes | 0 or 1 | Label |
-| `wallhack` | yes | 0 or 1 | Label |
-
-Rules the trainer enforces:
-
-- Column names are case-insensitive. Labels can also be written `true/false` or `yes/no`.
-- At least 100 usable rows. Repeated player IDs, identical stat rows and wins greater than top-10 finishes must be resolved before training.
-- Every label needs at least 2 examples of each class (0 and 1).
-- Rows with a core stat outside its range are dropped. Optional values that are impossible are cleared and treated as missing.
-- Use the same `DAMAGE_FIELD_MODE` for training and for serving.
-
-Example header and row:
-
-```
-matches,kd_ratio,headshot_pct,wins,top10,damage,aimbot,recoil_script,wallhack
-284,12.6,78.4,112,215,2573,1,0,0
-```
-
-### Train
-
-Run this from inside `backend/`:
-
-```bash
-python -m app.ml.train --data app/data/processed/train.csv
-```
-
-Other options: `--out-dir`, `--test-size` (default 0.2), `--seed`, `--n-estimators` (default 300), `--cv-folds` (default 5).
-
-It prints precision, recall, F1 and ROC-AUC for each cheat type (on a held-out test set and with cross-validation), then writes two files into `backend/app/ml/artifacts/`:
-
-- `model.joblib` - the trained model
-- `metadata.json` - feature names, metrics, row counts and library versions
-
-If the CSV is missing, the command stops with a clear message and exit code 2.
-
-## Limitations
-
-- **Reaction time and recoil control are estimates.** A stats screenshot does not contain them. They are calculated from headshot rate, K/D and damage, and are marked `estimated: true` in the response and "est." in the UI. Treat them as a summary of the other numbers, not as separate evidence.
-- **The 7-day K/D trend only appears when the screenshot contains it.** If seven daily values are not found, `kd_trend` is `null` and the UI omits the chart. The app never makes up a trend.
-- **OCR accuracy depends on screenshot quality.** Blurry, cropped, compressed, very dark or heavily themed screenshots can be misread. A wrong digit changes the result.
-- **The heuristic is a rule of thumb, not a trained detector.** Until you train a model on real labelled data, the percentages only measure how unusual the numbers look.
-- **High stats are not cheating.** Skilled players, small samples and stat-padding all exist. The app withholds a verdict below the match minimum and in known gaps or above the ratio and headshot maxima recorded in the model metadata.
-- **Results are not proof.** Do not use them to accuse, report or punish anyone.
+The classifier learns simulated patterns. Real-world precision and recall remain unknown. OCR can miss decimal points or select nearby digits. Always verify the original screenshot. A seven-day K/D chart appears only when seven readings are available.
 
 ## Deployment
 
@@ -507,6 +367,6 @@ The repository tracks both model files under `backend/app/ml/artifacts/`. To use
 | First analyze takes very long or times out | EasyOCR is still downloading its models | Keep `WARMUP_OCR=true`, wait until `/api/health` shows `ocr_ready: true`, then try again |
 | `pip install` fails with "no matching distribution" for `torch`, `numpy` or `torchvision` | You are on Python 3.13 or newer, which the pinned versions do not support | Create the virtual environment with Python 3.11 (`python3.11 -m venv .venv` or `py -3.11 -m venv .venv`) |
 | `ModuleNotFoundError: No module named 'app'` | You ran the command from the wrong folder | Run `uvicorn`, `pytest` and the trainer from inside `backend/` |
-| `/api/health` still says `heuristic` after training | The server was not restarted, the artifacts are in the wrong folder, or the model was trained on different features | Restart the backend and check that `model.joblib` and `metadata.json` are in `backend/app/ml/artifacts/` |
+| `/api/health` still says `unavailable` after training | The server was not restarted, the artifacts are in the wrong folder, or the model was trained on different features | Restart the backend and check that `model.joblib` and `metadata.json` are in `backend/app/ml/artifacts/` |
 | `429 rate_limited` | More than `RATE_LIMIT_PER_MINUTE` requests from one IP | Wait for the time in the `Retry-After` header, or raise the limit |
 | Frontend shows "Cannot reach the server" | The backend is not running, is still waking up, or the base URL is wrong | Start the backend, open `/api/health` in the browser, and check `VITE_API_BASE_URL` |

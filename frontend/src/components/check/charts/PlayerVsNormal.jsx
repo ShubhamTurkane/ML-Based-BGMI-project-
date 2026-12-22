@@ -12,8 +12,7 @@ function trimmed(value) {
   if (!Number.isFinite(number)) {
     return DASH;
   }
-  const rounded = Math.round(number * 10) / 10;
-  return formatNumber(rounded, Number.isInteger(rounded) ? 0 : 1);
+  return formatNumber(number, 2);
 }
 
 function formatWithUnit(value, unit) {

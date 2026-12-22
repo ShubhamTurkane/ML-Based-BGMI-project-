@@ -98,10 +98,12 @@ http.interceptors.response.use(
   }
 );
 
+let lastVerdictMessage = "";
+
 export async function analyzeImage(file, options = {}, request = {}) {
   const { gameMode, region, perspective } = options;
   const { signal, onUploadProgress, review } = request;
-  const fields = { game_mode: gameMode, region, perspective };
+  const fields = { game_mode: gameMode, region, perspective, previous_message: lastVerdictMessage };
   let response;
   if (review) {
     response = await http.post("/api/review", {
@@ -122,6 +124,7 @@ export async function analyzeImage(file, options = {}, request = {}) {
       : STATUS_MESSAGES[404];
     throw buildError("internal_error", message, [], response.status);
   }
+  lastVerdictMessage = response.data.verdict.message;
   return response.data;
 }
 

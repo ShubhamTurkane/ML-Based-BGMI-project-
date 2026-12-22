@@ -20,6 +20,8 @@ from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 
 from app.config import get_settings
+from app.core.rules import MIN_MATCHES, hard_rules
+from app.data.generate_dataset import COLUMNS, CONTEXT, SKILLED, context_path
 from app.core.features import FEATURE_NAMES, build_features
 from app.ml.model import (
     CHEAT_TYPES,
@@ -35,14 +37,13 @@ DEFAULT_OUT_DIR = "app/ml/artifacts"
 MIN_ROWS = 100
 MIN_CLASS_COUNT = 2
 CORE_COLUMNS = ["matches", "kd_ratio", "headshot_pct"]
-OPTIONAL_COLUMNS = ["wins", "top10", "damage"]
+OPTIONAL_COLUMNS = ["wins", "top10", "damage", "accuracy_pct", "avg_assists", "most_finishes", "ar_play"]
 STAT_COLUMNS = CORE_COLUMNS + OPTIONAL_COLUMNS
 COUNT_COLUMNS = {"matches", "wins", "top10"}
 METRIC_NAMES = ["precision", "recall", "f1", "roc_auc"]
 LABEL_ALIASES = {"true": 1, "false": 0, "yes": 1, "no": 0}
 MAX_MATCHES = 200000
 MAX_AVERAGE_DAMAGE = 5000.0
-DECISION_THRESHOLD = 0.5
 EXIT_FAILURE = 1
 EXIT_DATA_ERROR = 2
 
@@ -82,12 +83,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     parser.add_argument("--test-size", type=_test_fraction, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--n-estimators", type=_int_at_least(10), default=300)
+    parser.add_argument("--n-estimators", type=_int_at_least(10), default=180)
     parser.add_argument("--cv-folds", type=_int_at_least(2), default=5)
     return parser.parse_args(argv)
 
 
 def load_frame(path: Path) -> pd.DataFrame:
+    if path.resolve().name.lower() in {"real_test.csv", "edge_cases.csv"}:
+        raise TrainingDataError("Evaluation files are never training inputs")
     if not path.is_file():
         raise TrainingDataError(
             f"Training data not found at {path}. Build the dataset, save it there, or pass --data."
@@ -96,13 +99,24 @@ def load_frame(path: Path) -> pd.DataFrame:
         frame = pd.read_csv(path)
     except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError, OSError) as error:
         raise TrainingDataError(f"Could not read {path}: {error}") from error
-    frame.columns = [str(column).strip().lower() for column in frame.columns]
-    if not frame.columns.is_unique:
-        raise TrainingDataError("The CSV contains duplicate column names")
-    missing = [column for column in CORE_COLUMNS + CHEAT_TYPES if column not in frame.columns]
-    if missing:
-        raise TrainingDataError(f"Missing required columns: {', '.join(missing)}")
-    return frame
+    if tuple(frame.columns) != COLUMNS:
+        raise TrainingDataError("Expected the original train.csv header in order")
+    context = context_path(path)
+    if not context.is_file():
+        raise TrainingDataError(f"Missing companion file {context}")
+    try:
+        extra = pd.read_csv(context)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError, OSError) as error:
+        raise TrainingDataError(f"Could not read {context}: {error}") from error
+    if tuple(extra.columns) != ("player_id", *CONTEXT, "damage_mode"):
+        raise TrainingDataError("Wrong context columns")
+    for part in (frame, extra):
+        ids = part["player_id"].astype("string")
+        if ids.isna().any() or ids.duplicated().any() or not ids.str.fullmatch(r"S[0-9]{6,}").all():
+            raise TrainingDataError("Expected unique synthetic player IDs")
+    if set(frame.player_id) != set(extra.player_id):
+        raise TrainingDataError("Context IDs do not match the training set")
+    return frame.merge(extra, on="player_id", validate="one_to_one")
 
 
 def _coerce_label(series: pd.Series) -> pd.Series:
@@ -121,10 +135,19 @@ def _nullify(data: pd.DataFrame, column: str, mask: pd.Series) -> int:
 
 
 def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, int, int]:
+    if "damage_mode" in frame and not frame.damage_mode.eq(damage_mode).all():
+        raise TrainingDataError("Configured damage mode differs from generated data")
     data = pd.DataFrame(index=frame.index)
+    if not set(CONTEXT).issubset(frame) or not frame.game_mode.isin(["Solo", "Duo", "Squad"]).all():
+        raise TrainingDataError("Missing or invalid player context")
+    data["game_mode"] = frame.game_mode
+    data["skilled"] = frame.profile.isin(SKILLED)
     for column in STAT_COLUMNS:
         if column in frame.columns:
             data[column] = pd.to_numeric(frame[column], errors="coerce")
+            malformed = frame[column].notna() & ~np.isfinite(data[column])
+            if malformed.any():
+                raise TrainingDataError(f"Non-numeric or infinite value in {column}")
         else:
             data[column] = np.nan
     data = data.replace([np.inf, -np.inf], np.nan)
@@ -135,7 +158,7 @@ def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, 
             raise TrainingDataError(f"Label column '{label}' must contain only 0 and 1")
 
     core_valid = (
-        data["matches"].between(max(1, get_settings().min_matches_for_confidence), MAX_MATCHES)
+        data["matches"].between(MIN_MATCHES, MAX_MATCHES)
         & data["matches"].mod(1).eq(0)
         & data["kd_ratio"].between(0, 100)
         & data["headshot_pct"].between(0, 100)
@@ -147,6 +170,12 @@ def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, 
         if ids.isna().any() or ids.eq("").any() or ids.duplicated().any():
             raise TrainingDataError("Use one row per player with a unique, nonempty player_id")
 
+    if not (data.accuracy_pct.between(0, 100) & data.most_finishes.between(0, 10000)
+            & data.most_finishes.mod(1).eq(0) & data.ar_play.isin([0, 1])
+            & (data.avg_assists.isna() | data.avg_assists.between(0, 100))).all():
+        raise TrainingDataError("Invalid accuracy, assists, finishes or AR context")
+    if any(hard_rules(row) for row in data.to_dict("records")):
+        raise TrainingDataError("Hard-rule cases must stay outside training")
     nullified = 0
     for field in ("wins", "top10"):
         count = data[field]
@@ -185,7 +214,7 @@ def build_matrix(data: pd.DataFrame, damage_mode: str) -> tuple[np.ndarray, np.n
     skipped = 0
     for record in data.to_dict("records"):
         try:
-            result = build_features(_stats_from_record(record), damage_mode)
+            result = build_features(_stats_from_record(record), damage_mode, record["game_mode"])
         except (ValueError, KeyError, TypeError, ArithmeticError):
             skipped += 1
             continue
@@ -257,7 +286,7 @@ def evaluate(truth: np.ndarray, scores: np.ndarray) -> dict[str, dict[str, Any]]
     for index, label in enumerate(CHEAT_TYPES):
         actual = truth[:, index]
         score = scores[:, index]
-        predicted = (score >= DECISION_THRESHOLD).astype(int)
+        predicted = (served_scores(score) >= get_settings().cheat_threshold).astype(int)
         auc = None
         if np.unique(actual).size == 2:
             auc = float(roc_auc_score(actual, score))
@@ -272,26 +301,31 @@ def evaluate(truth: np.ndarray, scores: np.ndarray) -> dict[str, dict[str, Any]]
     return metrics
 
 
-def screening_metrics(truth: np.ndarray, scores: np.ndarray) -> dict[str, dict[str, Any]]:
-    """Count player-level false alarms at the same rounded thresholds as the API."""
-    settings = get_settings()
-    clean = ~truth.astype(bool).any(axis=1)
-    top = np.floor(np.round(scores * 100, 2).max(axis=1) + 0.5)
-    result = {}
-    for level, threshold in (("suspicious_or_higher", settings.suspicious_threshold),
-                             ("cheat", settings.cheat_threshold)):
-        flagged = top >= threshold
-        result[level] = {
-            "threshold": threshold,
-            "clean_players": int(clean.sum()),
-            "false_positives": int(flagged[clean].sum()),
-            "false_positive_rate": float(flagged[clean].mean()) if clean.any() else None,
-            "true_positives": int(flagged[~clean].sum()),
-            "false_negatives": int((~flagged[~clean]).sum()),
-            "precision": float((~clean)[flagged].mean()) if flagged.any() else None,
-            "recall": float(flagged[~clean].mean()) if (~clean).any() else None,
+def served_scores(scores):
+    return np.floor(np.round(scores * 100, 2) + .5)
+
+
+def screening_metrics(truth, scores, skilled):
+    """Compute one decision per player, regardless of how many labels fired."""
+    actual = truth.astype(bool).any(axis=1)
+    threshold = get_settings().cheat_threshold
+    top = scores.max(axis=1)
+    flagged = served_scores(top) >= threshold
+    clean = ~actual
+    subgroup = clean & skilled
+    metrics = {}
+    for name, target, decision, score in (("cheat", actual, flagged, top), ("clean", clean, ~flagged, 1-top)):
+        metrics[name] = {
+            "positives": int(target.sum()),
+            "precision": float(precision_score(target, decision, zero_division=0)),
+            "recall": float(recall_score(target, decision, zero_division=0)),
+            "roc_auc": float(roc_auc_score(target, score)) if clean.any() and actual.any() else None,
         }
-    return result
+    for name, mask in (("all_clean", clean), ("skilled_clean", subgroup)):
+        metrics[name] = {"players": int(mask.sum()), "false_positives": int(flagged[mask].sum()),
+                         "false_positive_rate": float(flagged[mask].mean()) if mask.any() else None}
+    metrics["threshold"] = threshold
+    return metrics
 
 
 def aggregate(folds: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
@@ -377,7 +411,7 @@ def save_artifacts(pipeline: Pipeline, metadata: dict[str, Any], out_dir: Path) 
     model_path = out_dir / MODEL_FILENAME
     metadata_path = out_dir / METADATA_FILENAME
     payload = json.dumps(json_safe(metadata), indent=2, allow_nan=False)
-    atomic_write(model_path, lambda target: joblib.dump(pipeline, target))
+    atomic_write(model_path, lambda target: joblib.dump(pipeline, target, compress=3))
     atomic_write(metadata_path, lambda target: target.write_text(payload, encoding="utf-8"))
     return model_path, metadata_path
 
@@ -448,18 +482,29 @@ def run(args: argparse.Namespace) -> int:
     features, targets, skipped = build_matrix(data, damage_mode)
     validate_dataset(features, targets)
 
-    x_train, x_test, y_train, y_test, stratified = split_data(
-        features, targets, args.test_size, args.seed
+    if skipped or dropped or nullified:
+        raise TrainingDataError("Review invalid training rows before fitting")
+    train_ids, test_ids, y_train, y_test, stratified = split_data(
+        np.arange(len(features)), targets, args.test_size, args.seed
     )
+    x_train, x_test = features[train_ids], features[test_ids]
+    skilled = data.skilled.to_numpy()[test_ids]
     ensure_trainable(y_train)
 
     holdout_model = build_pipeline(args.n_estimators, args.seed).fit(x_train, y_train)
     scores = positive_probabilities(holdout_model, x_test)
     holdout = evaluate(y_test, scores)
-    screening = screening_metrics(y_test, scores)
-    for level, metrics in screening.items():
-        print(f"{level} at {metrics['threshold']}%: {metrics['false_positives']} false alerts "
-              f"among {metrics['clean_players']} clean holdout players")
+    screening = screening_metrics(y_test, scores, skilled)
+    # Automated scans have no confirmed sustained AR context. Measure that path separately.
+    screenshot = x_test.copy()
+    screenshot[:, FEATURE_NAMES.index("ar_outlier")] = 0
+    automatic = screening_metrics(y_test, positive_probabilities(holdout_model, screenshot), skilled)
+    print("Without confirmed AR context:", automatic)
+    print("Holdout screening:", screening)
+    warnings = [name for name, m in {**holdout, "overall": screening["cheat"]}.items()
+                if m["roc_auc"] is not None and m["roc_auc"] >= .98]
+    if warnings:
+        print("WARNING: near-perfect synthetic separation. Check for leakage:", warnings)
     cv_summary, cv_used = cross_validate(
         build_pipeline(args.n_estimators, args.seed), x_train, y_train, args.cv_folds, args.seed
     )
@@ -471,13 +516,8 @@ def run(args: argparse.Namespace) -> int:
         "cheat_types": list(CHEAT_TYPES),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "rows": int(features.shape[0]),
-        "training_maxima": {
-            name: float(features[:, FEATURE_NAMES.index(name)].max())
-            for name in ("kd_ratio", "headshot_pct")
-        },
-        "kd_20_to_40_low_headshot_rows": int(
-            ((data["kd_ratio"] >= 20) & (data["kd_ratio"] < 40) & (data["headshot_pct"] <= 20)).sum()
-        ),
+        "data_source": "synthetic community scenarios",
+        "high_auc_warning": warnings,
         "rows_dropped": dropped,
         "rows_skipped": skipped,
         "optional_values_cleared": nullified,
@@ -494,7 +534,8 @@ def run(args: argparse.Namespace) -> int:
         "label_prevalence": {
             label: float(targets[:, index].mean()) for index, label in enumerate(CHEAT_TYPES)
         },
-        "metrics": {"holdout": holdout, "screening": screening, "cross_validation": cv_summary},
+        "metrics": {"holdout": holdout, "screening": screening,
+                    "automatic_scan": automatic, "cross_validation": cv_summary},
         "versions": library_versions(),
     }
     model_path, metadata_path = save_artifacts(final_model, metadata, out_dir)

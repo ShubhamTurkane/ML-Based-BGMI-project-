@@ -111,10 +111,10 @@ def test_bgmi_finishes_ratio(label: str) -> None:
     assert parsed.ratio_label == "F/D"
 
 
-def test_kd_takes_precedence_if_both_ratios_are_shown() -> None:
+def test_fd_takes_precedence_if_both_ratios_are_shown() -> None:
     parsed = parse_stats(inline_tokens([("F/D Ratio", "5.6"), ("K/D Ratio", "6.7")]))
-    assert parsed.ratio_label == "K/D"
-    assert parsed.kd_ratio == 6.7
+    assert parsed.ratio_label == "F/D"
+    assert parsed.kd_ratio == 5.6
 
 
 def test_easyocr_condensed_top_ten_header():
@@ -313,3 +313,30 @@ def test_kd_history_is_absent_when_no_history_tokens_exist() -> None:
 def test_mean_confidence_reflects_token_confidence() -> None:
     parsed = parse_stats(inline_tokens(EXAMPLE_PAIRS, confidence=0.8))
     assert parsed.mean_confidence == pytest.approx(0.8, abs=0.01)
+
+
+@pytest.mark.parametrize("label", ["Most Finishes", "Most Eliminations", "Most Kills"])
+def test_rule_fields_read_with_assist_cross_check(label):
+    parsed = parse_stats(stacked_tokens([
+        ("Matches", "92"), ("Accuracy", "0.30"), ("Headshot Rate", "0.4%"),
+        ("Total Assists", "204"), ("AVG Assists", "22"), (label, "80")
+    ]))
+    assert parsed.accuracy_pct == 30 and parsed.headshot_pct == .4
+    assert parsed.most_finishes == 80 and parsed.avg_assists == 2.2
+
+
+def test_deaths_are_never_an_fd_denominator():
+    for deaths, expected in [("0", None), ("2", 36)]:
+        parsed = parse_stats(inline_tokens([("Kills", "72"), ("Deaths", deaths)]))
+        assert parsed.kd_ratio == expected and parsed.ratio_label == "K/D"
+
+
+def test_totals_do_not_become_single_match_records():
+    parsed = parse_stats(inline_tokens([("Finishes", "804"), ("Assists", "100")]))
+    assert parsed.avg_assists is parsed.most_finishes is None
+
+
+def test_easyocr_overlapping_header_padding():
+    tokens = [Token("Accuracy", .93, 2481, 525, 2625, 574),
+              Token("15.8%", .63, 2503, 570, 2610, 622)]
+    assert parse_stats(tokens).accuracy_pct == 15.8

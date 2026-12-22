@@ -13,9 +13,10 @@ async def analyze(
     file: Annotated[UploadFile, File()],
     game_mode: Annotated[str, Form()] = "Squad",
     region: Annotated[str, Form()] = "Asia",
+    previous_message: Annotated[str, Form(max_length=250)] = "",
     perspective: Annotated[str, Form()] = "Classic (TPP)",
 ) -> AnalysisResponse:
-    return await run_analysis(file, game_mode, region, perspective)
+    return await run_analysis(file, game_mode, region, perspective, previous_message)
 
 
 @router.post("/review", response_model=AnalysisResponse)

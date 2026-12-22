@@ -6,7 +6,7 @@ import pytest
 from app.core.features import (
     FEATURE_NAMES,
     NORMAL,
-    SCALE,
+    safe_ratio,
     build_features,
     is_low_sample,
     to_comparison,
@@ -17,25 +17,17 @@ NAN = float("nan")
 INF = float("inf")
 
 EXPECTED_FEATURE_NAMES = [
-    "kd_ratio",
-    "headshot_pct",
-    "win_rate",
-    "top10_rate",
-    "damage_per_match",
-    "estimated_reaction_ms",
-    "recoil_control_pct",
-    "headshot_z",
-    "kd_z",
-    "damage_z",
-    "log_matches",
+    "headshot_pct", "accuracy_pct", "win_rate", "top10_rate", "damage_per_match", "log_matches",
+    "low_support", "high_fd_wins", "ar_outlier",
 ]
 
-RADAR_KEYS = ["headshot_rate", "reaction_time", "recoil_control", "kd_spike", "damage_match"]
-COMPARISON_KEYS = ["headshot_rate", "reaction_time", "recoil_control"]
+RADAR_KEYS = ["headshot_rate", "accuracy", "win_rate", "top10_rate", "damage_match"]
+COMPARISON_KEYS = ["headshot_pct", "accuracy_pct"]
 COMPARISON_ITEM_KEYS = {"key", "label", "value", "unit", "normal", "fill", "estimated"}
 
 EXAMPLE: dict[str, Any] = {
     "matches": 284,
+    "accuracy_pct": 23.5,
     "kd_ratio": 12.6,
     "headshot_pct": 78.4,
     "wins": 112,
@@ -146,32 +138,24 @@ def test_feature_names_keep_their_contract_order() -> None:
 
 def test_vector_matches_feature_names_in_order() -> None:
     result = build_features(dict(EXAMPLE), "average")
-    assert len(result.vector) == len(FEATURE_NAMES) == 11
+    assert len(result.vector) == len(FEATURE_NAMES) == 9
     assert set(result.values) == set(FEATURE_NAMES)
     assert result.vector == [result.values[name] for name in FEATURE_NAMES]
 
 
 def test_example_values_are_computed_correctly() -> None:
     values = build_features(dict(EXAMPLE), "average").values
-    assert values["kd_ratio"] == pytest.approx(12.6)
+    assert values["accuracy_pct"] == pytest.approx(23.5)
     assert values["headshot_pct"] == pytest.approx(78.4)
     assert values["win_rate"] == pytest.approx(112 / 284)
     assert values["top10_rate"] == pytest.approx(215 / 284)
     assert values["damage_per_match"] == pytest.approx(2573)
-    assert values["headshot_z"] == pytest.approx((78.4 - NORMAL["headshot_pct"]) / SCALE["headshot_pct"])
-    assert values["kd_z"] == pytest.approx((12.6 - NORMAL["kd_ratio"]) / SCALE["kd_ratio"])
-    assert values["damage_z"] == pytest.approx(
-        (2573 - NORMAL["damage_per_match"]) / SCALE["damage_per_match"]
-    )
     assert values["log_matches"] > 0
 
 
 def test_total_damage_mode_divides_by_matches() -> None:
     values = build_features(dict(EXAMPLE), "total").values
     assert values["damage_per_match"] == pytest.approx(2573 / 284)
-    assert values["damage_z"] == pytest.approx(
-        (2573 / 284 - NORMAL["damage_per_match"]) / SCALE["damage_per_match"]
-    )
 
 
 def test_complete_stats_need_no_imputation() -> None:
@@ -187,12 +171,12 @@ def test_complete_stats_need_no_imputation() -> None:
 )
 def test_missing_optional_stats_are_imputed_and_listed(row: dict[str, Any]) -> None:
     result = build_features(row, "average")
-    assert set(result.imputed) == {"wins", "top10", "damage"}
-    assert len(result.imputed) == 3
-    assert result.values["win_rate"] == pytest.approx(0.05)
-    assert result.values["top10_rate"] == pytest.approx(0.25)
-    assert result.values["damage_per_match"] == pytest.approx(NORMAL["damage_per_match"])
-    assert result.values["damage_z"] == pytest.approx(0.0)
+    assert set(result.imputed) == {"wins", "top10", "damage", "accuracy_pct"}
+    assert len(result.imputed) == 4
+    assert result.values["win_rate"] == pytest.approx(0.12)
+    assert result.values["top10_rate"] == pytest.approx(0.45)
+    assert result.values["damage_per_match"] == pytest.approx(NORMAL["damage"])
+    assert result.values["accuracy_pct"] == NORMAL["accuracy_pct"]
 
 
 @pytest.mark.parametrize("missing", ["wins", "top10", "damage"])
@@ -211,81 +195,36 @@ def test_degenerate_inputs_never_raise_or_return_nan(row: dict[str, Any], mode: 
     assert_all_finite(list(result.values.values()))
 
 
-def test_reaction_and_recoil_sit_at_baseline_for_normal_stats() -> None:
-    values = build_features(dict(BASELINE), "average").values
-    assert values["estimated_reaction_ms"] == pytest.approx(NORMAL["reaction_ms"], abs=1.0)
-    assert values["recoil_control_pct"] == pytest.approx(NORMAL["recoil_pct"], abs=1.0)
-
-
 @pytest.mark.parametrize("row", RANGE_CASES)
-def test_reaction_and_recoil_stay_in_range(row: dict[str, Any]) -> None:
-    values = build_features(dict(row), "average").values
-    assert 50.0 <= values["estimated_reaction_ms"] <= 400.0
-    assert 0.0 <= values["recoil_control_pct"] <= 100.0
+def test_radar_comparison(row):
+    features = build_features(row, "average")
+    radar = to_radar(features.values)
+    assert [p["key"] for p in radar] == RADAR_KEYS
+    assert all(0 <= p["value"] <= 100 for p in radar)
+    comparison = to_comparison(features.values, features.imputed)
+    assert [p["key"] for p in comparison] == [k for k in COMPARISON_KEYS if k in row]
+    for item in comparison:
+        assert set(item) == COMPARISON_ITEM_KEYS
+        assert 0 <= item["fill"] <= 1 and not item["estimated"]
 
 
-def test_stronger_stats_mean_faster_reaction_and_tighter_recoil() -> None:
-    strong = build_features(dict(EXAMPLE), "average").values
-    normal = build_features(dict(BASELINE), "average").values
-    assert strong["estimated_reaction_ms"] < normal["estimated_reaction_ms"]
-    assert strong["recoil_control_pct"] > normal["recoil_control_pct"]
+def test_warning_signals_require_context_and_never_use_kd_as_fd():
+    row = dict(matches=100, kd_ratio=12, wins=50, headshot_pct=25.01, avg_assists=.5, ar_play=True)
+    values = build_features(row, "average").values
+    assert values["high_fd_wins"] == values["low_support"] == values["ar_outlier"] == 1
+    assert not build_features(row, "average", "Duo").values["low_support"]
+    assert not build_features(dict(row, avg_assists=None), "average").values["low_support"]
+    assert not build_features(dict(row, ar_play=False), "average").values["ar_outlier"]
+    assert not build_features(dict(row, headshot_pct=25), "average").values["ar_outlier"]
+    assert not build_features(dict(row, wins=49), "average").values["high_fd_wins"]
+    kd = build_features(row, "average", "Squad", "K/D").values
+    assert kd["low_support"] == kd["high_fd_wins"] == 0
 
 
-def test_radar_follows_contract_order_and_keys() -> None:
-    radar = to_radar(build_features(dict(EXAMPLE), "average").values)
-    assert [item["key"] for item in radar] == RADAR_KEYS
-    for item in radar:
-        assert set(item) == {"key", "label", "value"}
-        assert isinstance(item["label"], str) and item["label"]
-        assert isinstance(item["value"], int) and not isinstance(item["value"], bool)
-
-
-def test_radar_values_for_example_stats() -> None:
-    radar = {item["key"]: item["value"] for item in to_radar(build_features(dict(EXAMPLE), "average").values)}
-    assert radar["headshot_rate"] == 78
-    assert radar["kd_spike"] == 84
-    assert radar["damage_match"] == 86
-
-
-@pytest.mark.parametrize("row", RANGE_CASES)
-def test_radar_values_stay_within_bounds(row: dict[str, Any]) -> None:
-    radar = to_radar(build_features(dict(row), "average").values)
-    assert [item["key"] for item in radar] == RADAR_KEYS
-    assert all(0 <= item["value"] <= 100 for item in radar)
-
-
-def test_comparison_follows_contract() -> None:
-    values = build_features(dict(EXAMPLE), "average").values
-    comparison = to_comparison(values)
-    assert [item["key"] for item in comparison] == COMPARISON_KEYS
-    assert all(set(item) == COMPARISON_ITEM_KEYS for item in comparison)
-    headshot, reaction, recoil = comparison
-
-    assert headshot["unit"] == "%"
-    assert headshot["estimated"] is False
-    assert headshot["normal"] == pytest.approx(NORMAL["headshot_pct"])
-    assert headshot["value"] == pytest.approx(values["headshot_pct"], abs=0.1)
-    assert headshot["fill"] == pytest.approx(values["headshot_pct"] / 100, abs=0.01)
-
-    assert reaction["unit"] == "ms"
-    assert reaction["estimated"] is True
-    assert reaction["normal"] == pytest.approx(NORMAL["reaction_ms"])
-    assert reaction["value"] == pytest.approx(values["estimated_reaction_ms"], abs=1.0)
-    assert reaction["fill"] == pytest.approx(
-        min(values["estimated_reaction_ms"] / 300, 1.0), abs=0.01
-    )
-
-    assert recoil["unit"] == "%"
-    assert recoil["estimated"] is True
-    assert recoil["normal"] == pytest.approx(NORMAL["recoil_pct"])
-    assert recoil["value"] == pytest.approx(values["recoil_control_pct"], abs=1.0)
-    assert recoil["fill"] == pytest.approx(values["recoil_control_pct"] / 100, abs=0.01)
-
-
-@pytest.mark.parametrize("row", RANGE_CASES)
-def test_comparison_fills_stay_within_bounds(row: dict[str, Any]) -> None:
-    comparison = to_comparison(build_features(dict(row), "average").values)
-    assert all(0.0 <= item["fill"] <= 1.0 for item in comparison)
+def test_high_fd_alone_cannot_change_the_model_vector():
+    assert build_features(dict(BASELINE, kd_ratio=34.99), "average").vector == build_features(BASELINE, "average").vector
+    assert safe_ratio(15, 0) is None
+    assert safe_ratio(0, 0) is None
 
 
 def test_low_sample_flag() -> None:

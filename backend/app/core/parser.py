@@ -1,9 +1,10 @@
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from app.core.ocr import Token
+from app.core.features import safe_ratio
+from app.core.ocr import Token, join_stat_headers
 from app.schemas.analysis import RatioLabel
 
 FUZZY_RATIO = 0.85
@@ -13,11 +14,16 @@ BELOW_GAP_FACTOR = 3.0
 VALUE_RADIUS_FACTOR = 4.0
 ALIGNMENT_TOLERANCE_FACTOR = 0.6
 HISTORY_MIN_VALUES = 7
-FIELD_ORDER = ("matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage")
+FIELD_ORDER = ("matches", "kd_ratio", "headshot_pct", "accuracy_pct", "most_finishes",
+               "avg_assists", "wins", "top10", "damage")
 # OCR can read the slash in the condensed BGMI font as I, 1, Y or Z.
 FD_LABEL = re.compile(r"^f\s*[/\\.|iyz1]?\s*d\.?(?:\s*ratio)?$")
 
 LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "accuracy_pct": ("accuracy", "accuracy %", "accuracy rate", "accuracy percentage", "acc %"),
+    "avg_assists": ("avg assists", "avg. assists", "average assists", "assists per match", "avg assist"),
+    "most_finishes": ("most finishes", "most eliminations", "most kills", "highest finishes",
+                      "max finishes", "most finishes in a match", "most eliminations in a match"),
     "matches": (
         "matches",
         "matches played",
@@ -81,6 +87,9 @@ LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 
 LABEL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "accuracy_pct": (re.compile(r"^accuracy\s*%?$"),),
+    "avg_assists": (),
+    "most_finishes": (),
     "matches": (
         re.compile(r"^(total\s+)?match(es)?(\s+played)?$"),
         re.compile(r"^(total\s+)?games?(\s+played)?$"),
@@ -125,6 +134,10 @@ class ParsedStats:
     wins: float | None = None
     top10: float | None = None
     damage: float | None = None
+    accuracy_pct: float | None = None
+    avg_assists: float | None = None
+    most_finishes: float | None = None
+    uncertain: list[str] = field(default_factory=list)
     kd_history: list[float] | None = None
     mean_confidence: float = 0.0
     ratio_label: RatioLabel = "K/D"
@@ -139,6 +152,7 @@ class NumberValue:
 
 
 def parse_stats(tokens: list[Token]) -> ParsedStats:
+    tokens = join_stat_headers(tokens)
     parsed = ParsedStats()
     consumed: set[int] = set()
     used_confidences: list[float] = []
@@ -147,6 +161,29 @@ def parse_stats(tokens: list[Token]) -> ParsedStats:
     for field_name in FIELD_ORDER:
         if get_field_value(parsed, field_name) is None:
             match_field_fuzzy(parsed, tokens, field_name, consumed, used_confidences)
+    def count_for(names):
+        for i, t in enumerate(tokens):
+            if normalize_label(t.text) in names:
+                choices = [c for c in numeric_candidates(tokens, consumed | {i})
+                           if not c[2].is_percent and c[2].value.is_integer() and c[2].value >= 0]
+                pos = aligned_position(choices, t)
+                if pos is not None:
+                    return choices[pos][2].value
+        return None
+
+    if parsed.kd_ratio is None and parsed.ratio_label == "K/D":
+        # A zero denominator leaves K/D unknown. Deaths never define F/D.
+        parsed.kd_ratio = safe_ratio(count_for({"kills", "total kills"}), count_for({"deaths", "total deaths"}))
+    if parsed.matches and any("assists" in t.text.lower() for t in tokens):
+        total = count_for({"total assists"})
+        if total is not None:
+            average = round(total / parsed.matches, 1)
+            observed = parsed.avg_assists
+            if observed is None or (observed >= 10 and observed == round(average * 10)):
+                parsed.avg_assists = average
+            elif abs(observed - average) > .1:
+                parsed.avg_assists = None
+                parsed.uncertain.append("avg_assists")
     parsed.kd_history = extract_kd_history(tokens, consumed)
     parsed.mean_confidence = average_confidence(used_confidences)
     return parsed
@@ -177,7 +214,7 @@ def match_field_exact(
                        and 0 < tokens[i].cy - t.cy < 2 * tokens[i].height for t in tokens)
         ]
     if field_name == "kd_ratio":
-        label_indices.sort(key=lambda i: bool(FD_LABEL.fullmatch(normalize_label(tokens[i].text))))
+        label_indices.sort(key=lambda i: not bool(FD_LABEL.fullmatch(normalize_label(tokens[i].text))))
         if label_indices and FD_LABEL.fullmatch(normalize_label(tokens[label_indices[0]].text)):
             parsed.ratio_label = "F/D"
     associate_value(parsed, tokens, field_name, label_indices, consumed, used_confidences)
@@ -271,9 +308,9 @@ def associate_value(
     for label_index in label_indices:
         label = tokens[label_index]
         candidates = numeric_candidates(tokens, consumed | {label_index})
-        if field_name in {"matches", "wins", "top10", "kd_ratio"}:
+        if field_name in {"matches", "wins", "top10", "kd_ratio", "most_finishes", "avg_assists", "damage"}:
             candidates = [c for c in candidates if not c[2].is_percent]
-        if field_name in {"matches", "wins", "top10"}:
+        if field_name in {"matches", "wins", "top10", "most_finishes"}:
             candidates = [c for c in candidates if c[2].value.is_integer()]
         if field_name == "kd_ratio":
             if FD_LABEL.fullmatch(normalize_label(label.text)):
@@ -287,7 +324,10 @@ def associate_value(
         if field_name == "headshot_pct" and normalize_label(label.text) == "headshots":
             # The separate Headshots tile is a count, not the Headshot Rate.
             candidates = [c for c in candidates if c[2].is_percent]
-        position = find_value_position(candidates, label)
+        if field_name in {"accuracy_pct", "most_finishes", "avg_assists", "headshot_pct", "kd_ratio"}:
+            position = aligned_position(candidates, label)
+        else:
+            position = find_value_position(candidates, label)
         if position is None:
             continue
         value_index, value_token, number = candidates[position]
@@ -296,8 +336,11 @@ def associate_value(
         used_confidences.append(label.confidence)
         used_confidences.append(value_token.confidence)
         assign_value(parsed, field_name, number)
-        if field_name == "kd_ratio" and FD_LABEL.fullmatch(normalize_label(label.text)):
-            parsed.ratio_label = "F/D"
+        if field_name in {"accuracy_pct", "headshot_pct"} and number.value > 100:
+            # Preserve a possible decimal repair for review only, never fire a rule from it.
+            parsed.uncertain.append(field_name)
+        if field_name == "kd_ratio":
+            parsed.ratio_label = "F/D" if FD_LABEL.fullmatch(normalize_label(label.text)) else "K/D"
         return
 
 
@@ -314,6 +357,14 @@ def numeric_candidates(
             continue
         candidates.append((index, token, number))
     return candidates
+
+
+def aligned_position(candidates, label):
+    # Avoid borrowing a count from a neighbouring tile when the local value is absent.
+    pos = nearest_right_same_row(candidates, label)
+    if pos is not None and candidates[pos][1].x1 - label.x2 <= max(label.height * 14, 200):
+        return pos
+    return nearest_below_in_span(candidates, label)
 
 
 def find_value_position(
@@ -355,7 +406,9 @@ def nearest_below_in_span(
     best_gap: float | None = None
     max_gap = max(label.height, 1.0) * BELOW_GAP_FACTOR
     for position, (_index, token, _number) in enumerate(candidates):
-        if token.y1 < label.y2 - RIGHT_TOLERANCE:
+        # EasyOCR padding may overlap the header and value by a few pixels.
+        tolerance = max(RIGHT_TOLERANCE, min(label.height, token.height) * 0.25)
+        if token.y1 < label.y2 - tolerance:
             continue
         gap = token.y1 - label.y2
         if gap > max_gap:
@@ -404,7 +457,7 @@ def within_horizontal_span(token: Token, label: Token) -> bool:
 
 def assign_value(parsed: ParsedStats, field_name: str, number: NumberValue) -> None:
     value: float | None = number.value
-    if field_name == "headshot_pct":
+    if field_name in {"headshot_pct", "accuracy_pct"}:
         value = correct_percentage(number)
     setattr(parsed, field_name, value)
 
@@ -414,7 +467,7 @@ def correct_percentage(number: NumberValue) -> float | None:
     if not math.isfinite(value):
         return None
     if not number.is_percent and number.has_decimal and 0.0 <= value <= 1.0:
-        return value * 100.0
+        return round(value * 100.0, 8)
     if 100.0 < value <= 1000.0:
         return value / 10.0
     if 0.0 <= value <= 100.0:

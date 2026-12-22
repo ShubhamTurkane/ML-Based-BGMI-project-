@@ -40,7 +40,6 @@ class Settings(BaseSettings):
     cheat_threshold: int = Field(default=70, ge=0, le=100)
     suspicious_threshold: int = Field(default=45, ge=0, le=100)
     damage_field_mode: Literal["average", "total"] = "average"
-    min_matches_for_confidence: int = Field(default=20, ge=0)
 
     @field_validator("cors_origins", mode="before")
     @classmethod

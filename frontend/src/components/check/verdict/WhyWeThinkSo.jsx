@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-const MAX_REASONS = 3;
+const MAX_REASONS = 4;
 
 function CrosshairIcon() {
   return (
