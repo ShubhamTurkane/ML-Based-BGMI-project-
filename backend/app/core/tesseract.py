@@ -26,11 +26,24 @@ def read_stat_tile(
         api.SetVariable("tessedit_char_whitelist", whitelist[kind])
         # Smaller sharpened crops preserve faint decimal points. The larger
         # unsharpened versions help separate narrow 1s, 7s and 4s.
-        last_size = (60, 1.5) if kind == "average" else (48, 1.8)
-        for height, stretch in ((32, 1.5), (32, 1.25), (48, 1.5), last_size):
+        last_size = (60, 1.5, None) if kind == "average" else (48, 1.8, None)
+        variants = [(32, 1.5, "sharpen"), (32, 1.25, "sharpen"), (48, 1.5, None), last_size]
+        # Extra passes for full-resolution phone captures. Wide crops separate
+        # touching digits, while a square crop keeps a faint decimal visible.
+        extra = {
+            "count": [(48, 2, None), (56, 1.6, None), (60, 1.5, None)],
+            "rate": [(48, 2, None), (64, 2, None), (32, 1.8, "binary"), (64, 1.8, "binary")],
+            "average": [(48, 1, None), (40, 1.5, None), (56, 1.6, None), (40, 1.25, None),
+                        (40, 1.5, "binary"), (64, 1.8, "binary")],
+        }
+        for index, (height, stretch, transform) in enumerate(variants + extra[kind]):
+            if index == len(variants) and any(len(scores) >= votes for scores in readings.values()):
+                break
             width = max(1, round(gray.width * stretch * height / gray.height))
             tile = gray.resize((width, height), Image.Resampling.BICUBIC)
-            if height == 32:
+            if transform == "binary":
+                tile = tile.point(lambda pixel: 255 if pixel > 150 else 0)
+            elif transform == "sharpen":
                 tile = tile.filter(ImageFilter.UnsharpMask(radius=2, percent=170))
             api.SetImage(tile)
             text = api.GetUTF8Text().strip()

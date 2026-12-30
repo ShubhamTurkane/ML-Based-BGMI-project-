@@ -3,7 +3,7 @@ import math
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, get_args
 
 from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
@@ -13,11 +13,11 @@ from app.core.features import build_features, to_comparison, to_radar
 from app.core.ocr import Token, extract_tokens_two_pass
 from app.core.parser import ParsedStats, parse_stats
 from app.core.rules import MIN_MATCHES, hard_rules
-from app.core.validators import ensure_sufficient, validate_stats, validate_upload
+from app.core.validators import REQUIRED_FIELDS, ensure_sufficient, validate_stats, validate_upload
 from app.ml.explain import explain, highlights
 from app.services.verdict_messages import verdict_message
 from app.ml.model import CHEAT_TYPES, load_model
-from app.schemas.analysis import AnalysisResponse, AppError, RatioLabel, ReviewRequest
+from app.schemas.analysis import AnalysisResponse, AppError, GameMode, RatioLabel, ReviewRequest
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +31,7 @@ DEFAULT_FILENAME = "screenshot"
 DEFAULT_GAME_MODE = "Squad"
 DEFAULT_REGION = "Asia"
 DEFAULT_PERSPECTIVE = "Classic (TPP)"
-CORE_FIELDS = ("matches", "kd_ratio", "headshot_pct")
-
-GAME_MODES: dict[str, str] = {"solo": "Solo", "duo": "Duo", "squad": "Squad"}
+GAME_MODES = {mode.casefold(): mode for mode in get_args(GameMode)}
 
 REGIONS: dict[str, str] = {
     "asia": "Asia",
@@ -149,7 +147,7 @@ def _core_fields_present(tokens: list[Token]) -> bool:
         parsed = parse_stats(tokens)
     except Exception:
         return False
-    stats = {field: getattr(parsed, field) for field in CORE_FIELDS}
+    stats = {field: getattr(parsed, field) for field in REQUIRED_FIELDS}
     return not parsed.uncertain and not validate_stats(stats) and all(value is not None for value in stats.values())
 
 
@@ -173,17 +171,12 @@ def _scan(
         "avg_assists": _as_float(parsed.avg_assists),
         "accuracy_pct": parsed.accuracy_pct,
     }
-    # A missing optional tile is fine. A contradictory reading deserves a check
-    # before replacing it with a typical value that may change the result.
-    present = [key for key in stats if key not in CORE_FIELDS and stats[key] is not None]
     for key in parsed.uncertain:
         stats[key] = None
     warnings = validate_stats(stats)
     if warnings:
         logger.info("Stats warnings: %s", warnings)
-    invalid = tuple(key for key in stats if key not in CORE_FIELDS and stats[key] is None
-                    and (key in present or key in parsed.uncertain))
-    ensure_sufficient(stats, parsed.ratio_label, invalid_optional=invalid)
+    ensure_sufficient(stats, parsed.ratio_label)
     return stats, parsed
 
 

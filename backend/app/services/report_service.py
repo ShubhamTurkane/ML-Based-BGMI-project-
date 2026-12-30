@@ -268,6 +268,9 @@ def _header(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) -> li
 
 def _meta_table(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) -> Table:
     meta = analysis.meta
+    perspective = meta.perspective
+    if meta.game_mode == "Ultimate Royale (Ranked)":
+        perspective = perspective.removeprefix("Classic (").removesuffix(")")
     source = {"trained": "Synthetic training data", "rule": "Community rule"}.get(meta.model_source, "Skipped")
     imputed = ", ".join(meta.imputed_fields) if meta.imputed_fields else "None"
     pairs: list[tuple[str, str, str, str]] = [
@@ -279,7 +282,7 @@ def _meta_table(analysis: AnalysisResponse, styles: dict[str, ParagraphStyle]) -
             _with_suffix(_fmt_number(analysis.scan_time_seconds, 1), " s"),
         ),
         ("Game mode", meta.game_mode, "Region", meta.region),
-        ("Perspective", meta.perspective, "Model", source),
+        ("Perspective", perspective, "Model", source),
         (
             "Stats source" if meta.reviewed else "OCR confidence",
             "Manually reviewed" if meta.reviewed else _fraction_percent(meta.ocr_mean_confidence),

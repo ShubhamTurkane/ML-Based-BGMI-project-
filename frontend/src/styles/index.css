@@ -640,6 +640,10 @@
     gap: var(--space-4);
   }
 
+  .mode-region--stacked {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .select {
     display: flex;
     flex-direction: column;
@@ -974,7 +978,7 @@
     font-size: 18px;
   }
 
-  .stats-review input:is(:required, [data-check]):placeholder-shown {
+  .stats-review input:required:placeholder-shown {
     border-color: var(--color-accent-text);
   }
 

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-GameMode = Literal["Solo", "Duo", "Squad"]
+GameMode = Literal["Solo", "Duo", "Squad", "Ultimate Royale (Ranked)"]
 Region = Literal["Asia", "Europe", "North America", "South America", "Middle East"]
 Perspective = Literal["Classic (TPP)", "Classic (FPP)"]
 RatioLabel = Literal["K/D", "F/D"]

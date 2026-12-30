@@ -90,6 +90,8 @@
   .guide__example, .guide img {
     width: 100%;
     margin: 0 auto 28px;
+  }
+  .guide img {
     max-height: 420px;
     object-fit: contain;
   }
@@ -108,19 +110,14 @@
     font-weight: 600;
   }
   .guide__heading span { font-weight: 400; color: #bbb; }
-  .guide dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
+  .guide dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; text-align: center; }
   .guide dl div {
-    padding: clamp(12px, 2.6cqw, 25px) 0;
+    padding: clamp(9px, 1.6cqw, 14px) 0;
     background: #0004;
     line-height: 1.1;
-    border: 1px solid transparent;
+    border: 1px solid var(--color-hairline);
   }
-  .guide dl :is(div:first-child, div:nth-child(4), div:nth-child(7)) {
-    color: var(--color-yellow);
-    border-color: currentColor;
-    background: #ffb60e0c;
-  }
-  .guide dt { font-size: clamp(16px, 2.9cqw, 24px); }
+  .guide dt { color: var(--color-yellow); font-size: clamp(16px, 2.9cqw, 24px); }
   .guide dd { margin-top: 6px; font-size: clamp(25px, 5.4cqw, 48px); font-weight: 600; }
   .guide h3 { font-size: 30px; }
   .guide p { max-width: 68ch; color: #ccc; margin-top: 6px; }
@@ -144,7 +141,7 @@
   .edit-stats { display: flex; justify-content: flex-end; }
   .stats-review .button--link, .edit-stats .button, .stats-panel .button--link { font-size: 16px; }
   @container analysis (max-width: 480px) {
-    .guide dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .guide dt { font-size: 15px; }
     .stats-review__fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .stats-review label { font-size: 14px; }
     .stats-review :is(input,select) { padding: 10px 8px; font-size: 16px; }

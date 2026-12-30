@@ -62,11 +62,13 @@ Model inputs are headshot and accuracy percentages, win and Top 10 fractions, da
 
 The following **working assumptions** translate qualitative warnings into inputs. They never trigger a hard verdict.
 
-- In Squad, F/D at least 10 together with **observed** average assists of 0.5 or less. Solo play, missing assists and K/D skip this signal.
+- Squad and Ultimate Royale (Ranked) use the same support signal. It requires F/D of at least 10 and **observed** average assists of 0.5 or less. The Ultimate Royale screenshot shows squad play. The model has no separately validated baseline for this mode, and selecting it adds no risk by itself.
 - F/D at least 12 together with a win rate of at least 50%.
 - Headshot rate or accuracy strictly above 25% when the reviewer confirms sustained assault rifle play. Automatic scans leave this unchecked. Aggregate stats cannot identify which weapon produced a hit.
 
-For model scoring, matches, a ratio and headshot rate are required. A missing hard-rule input skips only that rule. Missing accuracy, wins, Top 10 and damage use baselines of 15%, 12%, 45% and 700 damage respectively. The result lists imputed fields. Average assists can be recovered from aligned total assists divided by matches. Conflicting optional readings prompt review when model scoring needs to proceed.
+The review form and live model scoring require all nine numbers including matches, F/D or K/D, headshot rate, wins, Top 10, average damage, accuracy, average assists and most finishes. The API requests missing values and preserves verified zeros. The two early decisions above can still return without a model score. A missing rule input skips only that rule.
+
+The reader retries unclear tiles on the original image. It compares F/D with eliminations per match and average assists with total assists per match. When the average damage tile exceeds its range, a missing decimal can be restored if the displayed digits match the season total divided by matches to one decimal place. A conflicting reliable total prompts review before model scoring. Synthetic training rows with masked values still use their existing baselines. Requiring complete live inputs does not change the learned weights or establish real-world accuracy.
 
 OCR treats an unmarked fraction such as 0.30 as 30%. A percent sign preserves percentage points. Suspicious decimal repairs above 100% require review. The review UI sends explicit percentage points so 0.3% stays 0.3%. API callers can set `percentage_unit` to `percent`, `fraction` or `auto`. Auto converts values strictly between zero and one. Use an explicit unit for ambiguous values.
 

@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { GAME_MODES, REGIONS } from "../../utils/constants.js";
+import { GAME_MODES, REGIONS, ULTIMATE_ROYALE } from "../../utils/constants.js";
 
 function ChevronIcon() {
   return (
@@ -23,6 +23,7 @@ export function SelectField({
   label,
   value,
   options,
+  formatOption = (option) => option,
   onChange,
   disabled = false,
   compact = false,
@@ -45,7 +46,7 @@ export function SelectField({
         <select id={id} className="select__input" value={value} disabled={disabled} onChange={handleChange}>
           {options.map((option) => (
             <option key={option} value={option}>
-              {option}
+              {formatOption(option)}
             </option>
           ))}
         </select>
@@ -63,7 +64,7 @@ export default function ModeRegionSelect({ gameMode, region, onChange, disabled 
   };
 
   return (
-    <div className="mode-region">
+    <div className={gameMode === ULTIMATE_ROYALE ? "mode-region mode-region--stacked" : "mode-region"}>
       <SelectField
         label="Game Mode"
         value={gameMode}

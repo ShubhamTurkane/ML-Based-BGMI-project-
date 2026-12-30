@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import joblib
 import numpy as np
@@ -21,6 +21,7 @@ from sklearn.pipeline import Pipeline
 
 from app.config import get_settings
 from app.core.rules import MIN_MATCHES, hard_rules
+from app.schemas.analysis import GameMode
 from app.data.generate_dataset import COLUMNS, CONTEXT, SKILLED, context_path
 from app.core.features import FEATURE_NAMES, build_features
 from app.ml.model import (
@@ -138,7 +139,7 @@ def prepare_frame(frame: pd.DataFrame, damage_mode: str) -> tuple[pd.DataFrame, 
     if "damage_mode" in frame and not frame.damage_mode.eq(damage_mode).all():
         raise TrainingDataError("Configured damage mode differs from generated data")
     data = pd.DataFrame(index=frame.index)
-    if not set(CONTEXT).issubset(frame) or not frame.game_mode.isin(["Solo", "Duo", "Squad"]).all():
+    if not set(CONTEXT).issubset(frame) or not frame.game_mode.isin(get_args(GameMode)).all():
         raise TrainingDataError("Missing or invalid player context")
     data["game_mode"] = frame.game_mode
     data["skilled"] = frame.profile.isin(SKILLED)

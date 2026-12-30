@@ -61,7 +61,7 @@ def build_features(parsed_or_row: dict, damage_mode: str, game_mode: str = "Squa
         "top10_rate": observed("top10", safe_ratio(row.get("top10"), matches), "top10_rate"),
         "damage_per_match": observed("damage", damage),
         "log_matches": math.log10(max(1, matches)),
-        "low_support": float(game_mode == "Squad" and fd is not None and fd >= 10
+        "low_support": float(game_mode in {"Squad", "Ultimate Royale (Ranked)"} and fd is not None and fd >= 10
                              and assists is not None and assists <= 0.5),
         "high_fd_wins": float(fd is not None and fd >= 12 and win_rate is not None and win_rate >= 0.5),
         "ar_outlier": float(row.get("ar_play") == 1 and max(hs, acc) > 25),

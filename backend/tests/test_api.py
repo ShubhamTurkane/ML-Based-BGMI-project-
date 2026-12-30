@@ -83,6 +83,9 @@ TYPICAL_ROWS: list[tuple[str, str | None]] = [
     ("Wins", "15"),
     ("Top 10", "75"),
     ("Damage", "450"),
+    ("Accuracy", "15.0%"),
+    ("Avg Assists", "1.5"),
+    ("Most Eliminations", "11"),
 ]
 
 LOW_SAMPLE_ROWS: list[tuple[str, str | None]] = [
@@ -439,6 +442,7 @@ def test_defaults_apply_when_options_are_omitted(
     [
         pytest.param("game_mode", "solo", "Solo", id="solo"),
         pytest.param("game_mode", "DUO", "Duo", id="duo"),
+        pytest.param("game_mode", "ultimate royale (ranked)", "Ultimate Royale (Ranked)", id="ultimate"),
         pytest.param("region", "north america", "North America", id="north-america"),
         pytest.param("region", "Middle East", "Middle East", id="middle-east"),
         pytest.param("perspective", "fpp", "Classic (FPP)", id="fpp"),
@@ -648,7 +652,8 @@ def test_fd_analysis_preserves_label_and_fractional_damage(
 ) -> None:
     use_tokens(monkeypatch, stats_tokens([
         ("Matches Played", "123"), ("F/D Ratio", "3.75"), ("Headshot Rate", "12.8%"),
-        ("AVG Damage", "644.7"),
+        ("AVG Damage", "644.7"), ("Wins", "7"), ("Top 10", "39"),
+        ("Accuracy", "15.2%"), ("Avg Assists", "1.1"), ("Most Eliminations", "14"),
     ]))
     response = post_analyze(client, encode(noise_image(), "PNG"))
     assert response.status_code == 200
@@ -667,35 +672,42 @@ def test_no_readable_text_reports_every_missing_field(
     assert response.status_code == 422
     detail = error_detail(response)
     assert detail["code"] == "insufficient_stats"
-    assert len(detail["missing_fields"]) == 3
+    assert set(detail["missing_fields"]) == STATS_KEYS - {"ar_play"}
 
 
-def test_conflicting_optional_values_prompt_review_before_imputation(client, monkeypatch):
-    rows = TYPICAL_ROWS[:3] + [("Wins", "10"), ("Top 10", "7"), ("Avg Damage", "13318")]
+def test_conflicting_values_must_be_corrected_before_scoring(client, monkeypatch):
+    rows = TYPICAL_ROWS[:3] + [("Wins", "10"), ("Top 10", "7"), ("Avg Damage", "13318")] + TYPICAL_ROWS[6:]
     use_tokens(monkeypatch, stats_tokens(rows))
     response = post_analyze(client, encode(noise_image(), "PNG"))
     assert response.status_code == 422
     detail = error_detail(response)
     assert detail["missing_fields"] == ["wins", "top10", "damage"]
-    assert set(detail["partial_stats"]) == {"matches", "kd_ratio", "headshot_pct"}
+    assert set(detail["partial_stats"]) == {"matches", "kd_ratio", "headshot_pct", "accuracy_pct", "avg_assists", "most_finishes"}
     reviewed = client.post("/api/review", json={"stats": detail["partial_stats"], "ratio_label": "K/D"})
-    assert reviewed.status_code == 200
-    assert set(reviewed.json()["meta"]["imputed_fields"]) == {"wins", "top10", "damage", "accuracy_pct"}
+    assert reviewed.status_code == 422
+    assert error_detail(reviewed)["missing_fields"] == ["wins", "top10", "damage"]
 
 
-def test_optional_stats_missing_are_imputed_and_reported(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("index,field", enumerate([
+    "matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage", "accuracy_pct", "avg_assists", "most_finishes"
+]))
+def test_each_missing_stat_requires_review_before_model_scoring(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, index: int, field: str
 ) -> None:
-    rows = TYPICAL_ROWS[:3]
+    rows = TYPICAL_ROWS[:index] + TYPICAL_ROWS[index + 1:]
     use_tokens(monkeypatch, stats_tokens(rows))
     response = post_analyze(client, encode(noise_image(), "PNG"))
-    assert response.status_code == 200
-    body = response.json()
-    assert_contract_shape(body)
-    assert body["stats"]["wins"] is None
-    assert body["stats"]["top10"] is None
-    assert body["stats"]["damage"] is None
-    assert len(body["meta"]["imputed_fields"]) == 4
+    assert response.status_code == 422
+    detail = error_detail(response)
+    assert detail["missing_fields"] == [field]
+    assert set(detail["partial_stats"]) == STATS_KEYS - {"ar_play", field}
+    payload = {"stats": detail["partial_stats"], "ratio_label": "F/D", "game_mode": "Ultimate Royale (Ranked)"}
+    assert client.post("/api/review", json=payload).status_code == 422
+    payload["stats"][field] = 300 if field == "matches" else 75 if field == "top10" else 0
+    reviewed = client.post("/api/review", json=payload)
+    assert reviewed.status_code == 200
+    assert reviewed.json()["meta"]["imputed_fields"] == []
+    assert reviewed.json()["meta"]["game_mode"] == "Ultimate Royale (Ranked)"
 
 
 def test_low_sample_returns_need_more_data(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -716,7 +728,8 @@ def test_missing_model_cannot_fabricate_a_verdict(make_client, tmp_path):
     client = make_client(MODEL_PATH=str(tmp_path / "missing.joblib"))
     assert client.get("/api/health").json()["model_source"] == "unavailable"
     response = client.post("/api/review", json={"ratio_label": "F/D", "stats": {
-        "matches": 70, "kd_ratio": 6, "headshot_pct": 17}})
+        "matches": 70, "kd_ratio": 6, "headshot_pct": 17, "accuracy_pct": 14, "wins": 3,
+        "top10": 30, "damage": 720, "avg_assists": 1.3, "most_finishes": 17}})
     assert response.status_code == 503
     assert error_detail(response)["code"] == "internal_error"
 
@@ -866,7 +879,8 @@ def test_missing_values_and_explicit_units(client):
     assert review({"matches": 12}).json()["meta"]["model_source"] == "none"
     assert review({"matches": 20, "most_finishes": 80}).json()["meta"]["model_source"] == "rule"
     assert review({"matches": 22}).status_code == 422
-    result = review(dict(matches=66, kd_ratio=2, headshot_pct=.4, accuracy_pct=.3)).json()
+    result = review(dict(matches=66, kd_ratio=2, headshot_pct=.4, accuracy_pct=.3, wins=5, top10=20,
+                         damage=420, avg_assists=1, most_finishes=10)).json()
     assert result["stats"]["headshot_pct"] == .4 and result["meta"]["model_source"] == "trained"
 
 
@@ -874,7 +888,7 @@ def test_ocr_rule_with_missing_core_and_lost_decimal_review(client, monkeypatch)
     use_tokens(monkeypatch, stats_tokens([("Matches", "25"), ("Accuracy", "0.3")]))
     response = post_analyze(client, encode(noise_image(), "PNG"))
     assert response.json()["meta"]["model_source"] == "rule"
-    use_tokens(monkeypatch, stats_tokens(TYPICAL_ROWS + [("Accuracy", "300")]))
+    use_tokens(monkeypatch, stats_tokens(without(TYPICAL_ROWS, "Accuracy") + [("Accuracy", "300")]))
     failed = post_analyze(client, encode(noise_image(), "PNG"))
     assert failed.status_code == 422
     assert "accuracy_pct" in error_detail(failed)["missing_fields"]

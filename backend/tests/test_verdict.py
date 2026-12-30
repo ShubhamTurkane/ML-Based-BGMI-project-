@@ -37,7 +37,8 @@ def test_rotation_is_varied_and_has_no_duplicate_words(case, monkeypatch):
     (51, "headshot_pct", 20.01, False),
 ])
 def test_exact_cutoffs_bypass_model_only_when_met(matches, field, value, hit, monkeypatch):
-    row = dict(matches=matches, kd_ratio=4, headshot_pct=18)
+    row = dict(matches=matches, kd_ratio=4, headshot_pct=18, wins=2, top10=7, damage=540,
+               accuracy_pct=14, avg_assists=1.4, most_finishes=15)
     row[field] = value
     loader = Mock()
     loader.return_value.predict_proba.return_value = {"aimbot": 44, "wallhack": 55, "recoil_script": 9}
@@ -57,7 +58,9 @@ def test_ml_alone_decides_below_the_hard_rules(monkeypatch):
     model.predict_proba.return_value = {"aimbot": 20, "wallhack": 70, "recoil_script": 2}
     monkeypatch.setattr(service, "load_model", lambda: model)
     monkeypatch.setattr("app.ml.explain.find_spec", lambda _: None)
-    result = service._score(dict(matches=100, kd_ratio=36, headshot_pct=19), "Solo", "K/D", get_settings())
+    stats = dict(matches=100, kd_ratio=36, headshot_pct=19, wins=12, top10=52, damage=1100,
+                 accuracy_pct=17, avg_assists=0, most_finishes=24)
+    result = service._score(stats, "Solo", "K/D", get_settings())
     assert result["model_source"] == "trained"
     assert result["verdict"]["label"] == "WALLHACK"
     assert result["verdict"]["level"] == "cheat"

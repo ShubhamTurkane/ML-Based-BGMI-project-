@@ -15,6 +15,9 @@ def main():
             stats = {key: float(row[key]) for key in ("kd_ratio", "headshot_pct", "accuracy_pct", "avg_assists")}
             stats.update(matches=int(row["matches"]), most_finishes=int(row["most_finishes"]),
                          ar_play=bool(int(row["ar_play"])))
+            # These boundary fixtures vary only rule inputs. Keep the remaining
+            # required model inputs fixed across cases.
+            stats.update(wins=0, top10=0, damage=700)
             result = _score(stats, row["game_mode"], row["ratio_label"], get_settings())
             expected = row["expected"]
             if result["model_source"] != sources[expected] or not result["reasons"]:

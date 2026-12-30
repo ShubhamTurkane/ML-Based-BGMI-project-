@@ -21,7 +21,8 @@ MAX_WIDTH = 8000
 MAX_HEIGHT = 8000
 BLANK_STD_THRESHOLD = 8.0
 MAX_AVERAGE_DAMAGE = 5000.0
-REQUIRED_FIELDS = ("matches", "kd_ratio", "headshot_pct")
+REQUIRED_FIELDS = ("matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage",
+                   "accuracy_pct", "avg_assists", "most_finishes")
 
 FIELD_RANGES: dict[str, tuple[float, float]] = {
     "kd_ratio": (0.0, 100.0),
@@ -163,18 +164,18 @@ def check_not_greater(
 
 
 def ensure_sufficient(
-    stats: dict[str, float | None], ratio_label: RatioLabel = "K/D", *,
-    invalid_optional: tuple[str, ...] = (),
+    stats: dict[str, float | None], ratio_label: RatioLabel = "K/D",
 ) -> None:
+    # Low samples and confirmed rule hits bypass the model entirely.
     if stats.get("matches") is not None and (stats["matches"] < MIN_MATCHES or hard_rules(stats, ratio_label)):
         return
     missing = [field_name for field_name in REQUIRED_FIELDS if stats.get(field_name) is None]
-    if missing or invalid_optional:
+    if missing:
         raise AppError(
             code="insufficient_stats",
             message="Some stats could not be verified. Check the highlighted values.",
             status_code=422,
-            missing_fields=missing + list(invalid_optional),
+            missing_fields=missing,
             partial_stats={key: value for key, value in stats.items() if value is not None},
             ratio_label=ratio_label,
         )

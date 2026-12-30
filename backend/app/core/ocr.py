@@ -16,7 +16,8 @@ ROW_TOLERANCE_FACTOR = 0.6
 PREPROCESS_SCALE = 1.5
 RATE_HEADERS = {"headshot rate", "headshot %", "accuracy", "accuracy %"}
 AVERAGE_DAMAGE_HEADERS = {"avg damage", "avg. damage", "average damage"}
-COUNT_HEADERS = {"eliminations", "finishes", "total assists", "top 10", "matches played"}
+COUNT_HEADERS = {"eliminations", "finishes", "total assists", "top 10", "top id", "top10",
+                 "top i0", "matches played", "matches", "wins", "most eliminations", "most finishes"}
 FD_HEADERS = {"f/d", "f/d ratio"}
 READTEXT_THREAD_NAME = "ocr-readtext"
 OCR_FAILED_MESSAGE = "Text recognition failed on the uploaded screenshot."
@@ -145,7 +146,8 @@ def extract_tokens(image: Image.Image) -> list[Token]:
 
 def join_stat_headers(tokens: list[Token]) -> list[Token]:
     """Keep the full column width when the OCR splits a centered header."""
-    aliases = {"f/o": "F/D", "f/0": "F/D", "ave": "AVG", "tatal": "Total",
+    aliases = {"f/o": "F/D", "f/0": "F/D", "fyd ratio": "F/D Ratio", "fzd ratio": "F/D Ratio",
+               "ave": "AVG", "tatal": "Total",
                "mast": "Most", "etiminations": "Eliminations", "eliminatians": "Eliminations"}
     tokens = [replace(t, text=aliases[t.text.casefold()]) if t.text.casefold() in aliases else t for t in tokens]
     suffixes = {"matches": "played", "f/d": "ratio", "k/d": "ratio", "headshot": "rate",
@@ -155,12 +157,13 @@ def join_stat_headers(tokens: list[Token]) -> list[Token]:
     consumed = set()
     for i, first in enumerate(tokens):
         suffix = suffixes.get(first.text.casefold())
-        # A clear "Rate" can also disambiguate a faint "Headshot" prefix.
-        faint_headshot = first.text.casefold() == "headshot" and first.confidence >= 0.2
-        if not suffix or (first.confidence < MIN_TOKEN_CONFIDENCE and not faint_headshot):
+        # A clear second word can disambiguate a faint "Headshot" or "F/D".
+        minimum = {"headshot": 0.2, "f/d": 0.15}.get(first.text.casefold(), MIN_TOKEN_CONFIDENCE)
+        if not suffix or first.confidence < minimum:
             continue
         for j, last in enumerate(tokens):
-            if j in consumed or last.text.casefold() not in suffix.split() or last.confidence < MIN_TOKEN_CONFIDENCE:
+            if (j in consumed or last.text.casefold() not in suffix.split()
+                    or last.confidence < (0.7 if first.confidence < MIN_TOKEN_CONFIDENCE else MIN_TOKEN_CONFIDENCE)):
                 continue
             height = max(first.height, last.height)
             inline = abs(first.cy - last.cy) <= height / 2 and -height / 2 <= last.x1 - first.x2 < height
@@ -209,9 +212,27 @@ def tile_header(word: Token, headers: list[Token]) -> str | None:
     return above[0].text.casefold()
 
 
+def fd_matches_summary(word: Token, tokens: list[Token], headers: list[Token]) -> bool | None:
+    """Protect a corroborated F/D from a worse crop read, even at low confidence."""
+    counts = {}
+    for token in tokens:
+        if not re.fullmatch(r"\d{1,7}", token.text) or abs(token.cy - word.cy) > word.height / 2:
+            continue
+        name = tile_header(token, headers)
+        if name in {"matches", "matches played", "eliminations", "finishes"}:
+            key = "matches" if name.startswith("matches") else "finishes"
+            if key in counts:
+                return None
+            counts[key] = int(token.text)
+    if not counts.get("matches") or "finishes" not in counts:
+        return None
+    actual = counts["finishes"] / counts["matches"]
+    return abs(actual - float(word.text.replace(",", "."))) <= 0.005 + 1e-9
+
+
 def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Token]:
     """Limit numeric retries to the corresponding stats tiles at original resolution."""
-    labels = {"matches", "wins", "top id", "top10"} | FD_HEADERS | RATE_HEADERS | AVERAGE_DAMAGE_HEADERS | COUNT_HEADERS
+    labels = FD_HEADERS | RATE_HEADERS | AVERAGE_DAMAGE_HEADERS | COUNT_HEADERS
     headers = [
         t for t in join_top10_labels(tokens)
         if t.confidence >= MIN_TOKEN_CONFIDENCE and t.text.casefold() in labels
@@ -238,39 +259,54 @@ def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Toke
                 votes = 3  # Stronger evidence to change an already plausible rate.
             kind = "rate"
         elif label in AVERAGE_DAMAGE_HEADERS:
-            if not digits.isdigit() or get_settings().damage_field_mode != "average":
+            digits = digits.translate(str.maketrans("SsOoIlL", "5500111"))
+            if get_settings().damage_field_mode != "average":
                 continue
+            if not digits.isdigit():
+                if word.confidence >= 0.7 or not re.fullmatch(r"\d{1,4}\.\d", digits):
+                    continue
+                votes = 3
             kind = "average"
-        elif label in COUNT_HEADERS and digits.isdigit() and word.confidence < 0.8:
-            kind = "count"
-        elif not re.fullmatch(r"[0-9OoDdIlSsZzqQbBa{.,]{1,7}", word.text):
-            continue
         elif label in FD_HEADERS:
-            if word.confidence >= 0.8 and re.fullmatch(r"\d{1,2}[.,]\d{1,2}", word.text):
+            if re.fullmatch(r"\d{1,2}[.,]\d{2}", word.text):
+                verified = fd_matches_summary(word, corrected, headers)
+                if verified or (verified is None and word.confidence >= 0.8):
+                    continue
+            if not re.fullmatch(r"[0-9OoDdILlSsZzqQbBa{.,]{1,7}", word.text):
                 continue
-        elif "." in word.text or "," in word.text or (
-            word.text.isdigit() and word.confidence >= MIN_TOKEN_CONFIDENCE
-        ):
-            continue
+        else:
+            # A whole group of tightly spaced digits can collapse to letters
+            # or a shorter number. The first read cannot tell us its length.
+            if digits.isdigit() and word.confidence >= 0.8:
+                if word.confidence >= 0.9 or label not in {"top 10", "wins"}:
+                    continue
+                votes = 3
+            if not re.fullmatch(r"[a-zA-Z0-9&{\]]{1,7}", digits):
+                continue
+            kind = "count"
         # EasyOCR already pads its bounding boxes. Tesseract fits the ink tightly.
         pad = round(word.height * 0.225) if get_settings().ocr_engine == "tesseract" else 0
-        box = (round(word.x1) - pad, round(word.y1) - pad,
-               round(word.x2) + pad, round(word.y2) + pad)
+        margin = round(word.height * 0.4) if pad and kind == "average" and "." in digits else pad
+        box = (round(word.x1) - margin, round(word.y1) - pad,
+               round(word.x2) + margin, round(word.y2) + margin)
         retries += 1
         try:
             from app.core.tesseract import read_count, read_stat_tile, read_tile
 
             with image.crop(box) as crop:
-                if kind:
-                    result = read_stat_tile(crop, kind, votes=votes)
-                    if result and kind == "average" and result[0].replace(".", "") != digits:
-                        continue
-                    if result and kind == "count" and (len(result[0]) != len(digits) or result[1] < word.confidence):
-                        continue
-                elif label in FD_HEADERS:
+                if label in FD_HEADERS:
                     result = read_tile(crop, decimal=True)
                 else:
-                    result = read_count(crop, len(word.text))
+                    result = read_stat_tile(crop, kind, votes=votes)
+                    if result and kind == "average" and digits.isdigit() and result[0].replace(".", "") != digits:
+                        continue
+                    if result and kind == "rate" and votes == 3 and result[1] < 0.9:
+                        continue
+                    if result and kind == "count" and digits.isdigit() and result[1] < word.confidence:
+                        continue
+                    if not result and kind == "count" and re.fullmatch(r"[0-9OoDdIlSsZzqQbBa{]+", digits):
+                        if not digits.isdigit() or word.confidence < MIN_TOKEN_CONFIDENCE:
+                            result = read_count(crop, len(digits))
         except (ImportError, RuntimeError, OSError, ValueError):
             # A secondary reader failure should not discard the primary scan.
             break

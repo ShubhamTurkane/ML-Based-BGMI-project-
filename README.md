@@ -189,7 +189,9 @@ Open `http://localhost:5173`. Run `npm test` for upload and routing checks. Leav
 
 CheatCheck is an independent community tool. The frontend serves Teko and Barlow locally through Fontsource and uses `frontend/public/hero/hero-bg.png` as the backdrop. The shared palette, home page and player check styles are in `frontend/src/styles/`.
 
-Upload a screenshot or paste it from the clipboard. On Home, select **Analyze stats** after choosing the file. On Check Player, use **Analyze**. The parser checks aligned Eliminations or Finishes counts against matches and the displayed F/D ratio. It requests review when the tiles disagree. You can open **View screenshot** in the review form, or use **Edit stats** after a completed scan. A failed submission keeps your corrections available for retry.
+Upload a screenshot or paste it from the clipboard. On Check Player, select the game mode before scanning. For Ultimate Royale, choose **Ultimate Royale (Ranked)**. The parser checks the displayed F/D against eliminations and matches. It also compares average damage and assists with their season totals when available. Open **View screenshot** to check highlighted fields, or **Edit stats** after a scan. A failed submission keeps your corrections available for retry.
+
+Model scoring requires all nine stats. These are matches played, F/D or K/D, headshot rate, wins, Top 10, average damage, accuracy, average assists and most finishes. Enter zero when the screenshot shows zero. The under-20 and hard-rule decisions still bypass the model.
 
 ## API reference
 
@@ -217,7 +219,7 @@ The server identifies raster images from their contents. Supported formats inclu
 | Field | Required | Allowed values | Default |
 | --- | --- | --- | --- |
 | `file` | yes | Decodable raster image, up to `MAX_UPLOAD_MB` (8 MB), between 300x200 and 8000x8000 px | - |
-| `game_mode` | no | `Solo`, `Duo`, `Squad` | `Squad` |
+| `game_mode` | no | `Solo`, `Duo`, `Squad`, `Ultimate Royale (Ranked)` | `Squad` |
 | `region` | no | `Asia`, `Europe`, `North America`, `South America`, `Middle East` | `Asia` |
 | `perspective` | no | `Classic (TPP)`, `Classic (FPP)` | `Classic (TPP)` |
 
@@ -266,7 +268,7 @@ Content-Disposition: attachment; filename="cheatcheck-report-<analysis_id>.pdf"
 Every error has the same shape:
 
 ```json
-{"detail": {"code": "insufficient_stats", "message": "Some stats could not be verified. Check the highlighted values.", "missing_fields": ["kd_ratio"], "partial_stats": {"matches":120, "headshot_pct":14.5}, "ratio_label":"F/D"}}
+{"detail": {"code": "insufficient_stats", "message": "Some stats could not be verified. Check the highlighted values.", "missing_fields": ["kd_ratio"], "partial_stats": {"matches":120, "headshot_pct":14.5, "wins":18, "top10":65, "damage":612.7, "accuracy_pct":15.8, "avg_assists":2.2, "most_finishes":20}, "ratio_label":"F/D"}}
 ```
 
 `missing_fields` only appears when it is relevant.

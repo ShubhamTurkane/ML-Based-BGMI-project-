@@ -3,8 +3,10 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
+from app.config import get_settings
 from app.core.features import safe_ratio
-from app.core.ocr import Token, join_stat_headers
+from app.core.ocr import AVERAGE_DAMAGE_HEADERS, Token, join_stat_headers
+from app.core.validators import MAX_AVERAGE_DAMAGE
 from app.schemas.analysis import RatioLabel
 
 FUZZY_RATIO = 0.85
@@ -174,6 +176,7 @@ def parse_stats(tokens: list[Token]) -> ParsedStats:
     if parsed.kd_ratio is None and parsed.ratio_label == "K/D":
         # A zero denominator leaves K/D unknown. Deaths never define F/D.
         parsed.kd_ratio = safe_ratio(count_for({"kills", "total kills"}), count_for({"deaths", "total deaths"}))
+    verify_average_damage(parsed, tokens)
     if parsed.matches and any("assists" in t.text.lower() for t in tokens):
         total = count_for({"total assists"})
         if total is not None:
@@ -184,9 +187,44 @@ def parse_stats(tokens: list[Token]) -> ParsedStats:
             elif abs(observed - average) > .1:
                 parsed.avg_assists = None
                 parsed.uncertain.append("avg_assists")
+    elif not parsed.matches and parsed.avg_assists is not None and parsed.avg_assists >= 10:
+        # Without a denominator, a dropped dot (2.4 -> 24) cannot be checked.
+        if parsed.avg_assists.is_integer() and any(normalize_label(t.text) == "total assists" for t in tokens):
+            parsed.avg_assists = None
+            parsed.uncertain.append("avg_assists")
     parsed.kd_history = extract_kd_history(tokens, consumed)
     parsed.mean_confidence = average_confidence(used_confidences)
     return parsed
+
+
+def verify_average_damage(parsed: ParsedStats, tokens: list[Token]) -> None:
+    """Use only the labeled season total, never the single-match maximum."""
+    if not parsed.matches or parsed.damage is None or get_settings().damage_field_mode != "average":
+        return
+    totals = [t for t in tokens if normalize_label(t.text) == "total damage"]
+    averages = [t for t in tokens if normalize_label(t.text) in AVERAGE_DAMAGE_HEADERS]
+    if len(totals) != 1 or len(averages) != 1:
+        return
+    values = numeric_candidates(tokens, set())
+    total = nearest_below_in_span(values, totals[0])
+    average = nearest_below_in_span(values, averages[0])
+    if total is None or average is None:
+        return
+    _, total_token, amount = values[total]
+    _, average_token, observed = values[average]
+    if (amount.is_percent or not amount.has_decimal or amount.value < 0
+            or observed.value != parsed.damage or observed.is_percent):
+        return
+    expected = amount.value / parsed.matches
+    if expected > MAX_AVERAGE_DAMAGE:
+        return
+    tolerance = 0.05 + 1e-9  # BGMI displays averages to one decimal place.
+    if (parsed.damage > MAX_AVERAGE_DAMAGE and average_token.text.isdecimal()
+            and abs(expected - parsed.damage / 10) <= tolerance):
+        parsed.damage /= 10
+    elif total_token.confidence >= 0.8 and observed.has_decimal and abs(expected - parsed.damage) > tolerance:
+        parsed.damage = None
+        parsed.uncertain.append("damage")
 
 
 def get_field_value(parsed: ParsedStats, field_name: str) -> float | None:
@@ -217,6 +255,12 @@ def match_field_exact(
         label_indices.sort(key=lambda i: not bool(FD_LABEL.fullmatch(normalize_label(tokens[i].text))))
         if label_indices and FD_LABEL.fullmatch(normalize_label(tokens[label_indices[0]].text)):
             parsed.ratio_label = "F/D"
+    if field_name == "damage":
+        averages = [i for i in label_indices if normalize_label(tokens[i].text) in AVERAGE_DAMAGE_HEADERS]
+        label_indices = averages or [i for i in label_indices if not any(
+            normalize_label(t.text) == "highest" and same_row(t, tokens[i])
+            and 0 <= tokens[i].x1 - t.x2 <= t.height for t in tokens
+        )]
     associate_value(parsed, tokens, field_name, label_indices, consumed, used_confidences)
 
 

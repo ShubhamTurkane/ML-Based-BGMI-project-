@@ -3,7 +3,7 @@ import Button from "../common/Button.jsx";
 import Panel from "../common/Panel.jsx";
 import ScreenshotPreview from "./ScreenshotPreview.jsx";
 import ModeRegionSelect, { SelectField } from "./ModeRegionSelect.jsx";
-import { PERSPECTIVES } from "../../utils/constants.js";
+import { PERSPECTIVES, ULTIMATE_ROYALE } from "../../utils/constants.js";
 import { formatKD, formatNumber, formatPercent } from "../../utils/formatters.js";
 
 const DASH = formatNumber(null);
@@ -66,7 +66,7 @@ function overviewTiles(stats, meta) {
     { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 2), accent: true },
     { key: "wins", label: "Wins", value: formatNumber(source.wins), accent: false },
     { key: "top10", label: "Top 10", value: formatNumber(source.top10), accent: false },
-    { key: "damage", label: "Damage", value: formatNumber(source.damage, 1), accent: false },
+    { key: "damage", label: "Avg damage", value: formatNumber(source.damage, 1), accent: false },
     ...extraStats(source),
   ];
 }
@@ -107,7 +107,7 @@ function statisticRows(stats, meta) {
     { key: "headshot", label: "Headshot %", value: formatPercent(source.headshot_pct, 2) },
     { key: "wins", label: "Wins", value: formatNumber(source.wins) },
     { key: "top10", label: "Top 10", value: formatNumber(source.top10) },
-    { key: "damage", label: "Damage", value: formatNumber(source.damage, 1) },
+    { key: "damage", label: "Avg damage", value: formatNumber(source.damage, 1) },
     ...extraStats(source),
     meta?.reviewed
       ? { key: "source", label: "Stats source", value: "Manually reviewed" }
@@ -281,6 +281,7 @@ const PlayerStatsPanel = forwardRef(function PlayerStatsPanel(
       )}
 
       <SelectField label="Perspective" value={perspective} options={PERSPECTIVES}
+        formatOption={gameMode === ULTIMATE_ROYALE ? option => option.replace(/^Classic \((.+)\)$/, "$1") : undefined}
         onChange={handlePerspective} disabled={loading} />
 
       <ModeRegionSelect gameMode={gameMode} region={region} onChange={emit} disabled={loading} />

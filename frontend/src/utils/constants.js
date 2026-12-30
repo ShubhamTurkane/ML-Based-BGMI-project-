@@ -3,7 +3,8 @@ export const MAX_UPLOAD_MB = 8;
 export const STEPS = ["Upload", "Scan", "Review", "Report"];
 
 export const PERSPECTIVES = ["Classic (TPP)", "Classic (FPP)"];
-export const GAME_MODES = ["Solo", "Duo", "Squad"];
+export const ULTIMATE_ROYALE = "Ultimate Royale (Ranked)";
+export const GAME_MODES = ["Solo", "Duo", "Squad", ULTIMATE_ROYALE];
 export const REGIONS = ["Asia", "Europe", "North America", "South America", "Middle East"];
 
 export const DEFAULT_PERSPECTIVE = "Classic (TPP)";

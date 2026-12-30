@@ -252,7 +252,7 @@ def test_missing_required_field_is_reported() -> None:
     assert parsed.kd_ratio == pytest.approx(12.6)
     assert parsed.headshot_pct is None
     with pytest.raises(AppError) as raised:
-        ensure_sufficient(stats_of(parsed))
+        ensure_sufficient({**stats_of(parsed), "accuracy_pct": 17, "avg_assists": 1.8, "most_finishes": 30})
     assert raised.value.code == "insufficient_stats"
     assert raised.value.status_code == 422
     assert list(raised.value.missing_fields or []) == ["headshot_pct"]
@@ -340,3 +340,23 @@ def test_easyocr_overlapping_header_padding():
     tokens = [Token("Accuracy", .93, 2481, 525, 2625, 574),
               Token("15.8%", .63, 2503, 570, 2610, 622)]
     assert parse_stats(tokens).accuracy_pct == 15.8
+
+
+@pytest.mark.parametrize("average,total,expected", [
+    ("27314", "1324706.2", 2731.4),
+    ("2731.4", "1324706.2", 2731.4),
+    ("2731.4", "1320706.2", None),
+    ("27314", "1320706.2", 27314),  # Remains outside the valid range for review.
+])
+def test_damage_cross_check_uses_only_a_corroborating_season_total(average, total, expected):
+    parsed = parse_stats(stacked_tokens([
+        ("Matches Played", "485"), ("AVG Damage", average), ("Total Damage", total),
+    ]))
+    assert parsed.damage == expected
+    assert ("damage" in parsed.uncertain) == (expected is None)
+
+
+def test_missing_match_count_does_not_prefill_an_unverified_assists_decimal():
+    parsed = parse_stats(stacked_tokens([("Total Assists", "757"), ("AVG Assists", "24")]))
+    assert parsed.avg_assists is None
+    assert "avg_assists" in parsed.uncertain

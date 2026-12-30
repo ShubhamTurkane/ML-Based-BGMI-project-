@@ -91,15 +91,16 @@ function EmptyState({ previewUrl }) {
         <div className="guide__example" aria-label="Example of the BGMI statistics screen">
           <div className="guide__heading">Statistics <span>Example</span></div>
           <dl>
-            {[["Matches played", "120"], ["Wins", "12"], ["Top 10", "52"], ["F/D ratio", "3.25"],
-              ["Win ratio", "10%"], ["Top 10 rate", "43.3%"], ["Headshot rate", "14.5%"], ["Avg damage", "472"]]
+            {[["Matches played", "120"], ["F/D ratio", "3.25"], ["Headshot rate", "14.5%"],
+              ["Wins", "12"], ["Top 10", "52"], ["Avg damage", "472"],
+              ["Accuracy", "16.2%"], ["Avg assists", "1.2"], ["Most finishes", "12"]]
               .map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
           </dl>
         </div>
       )}
       <h3>{preview ? "Ready to scan" : "What to include"}</h3>
-      <p>Open the player’s Statistics tab. Make sure matches played, F/D or K/D ratio and headshot rate are visible. Include accuracy, average assists and most finishes when available.</p>
-      <p>Include wins, Top 10 and average damage for a more complete check.</p>
+      <p>Capture the full Statistics tab. The model needs matches played, F/D or K/D, headshot rate, wins, Top 10, average damage, accuracy, average assists and most finishes.</p>
+      <p>Choose the game mode shown in the screenshot before scanning.</p>
     </div>
   );
 }

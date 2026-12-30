@@ -113,7 +113,8 @@ def test_missing_headshot_decimal_requires_agreeing_reads(monkeypatch, readings,
     api = MagicMock()
     api.__enter__.return_value = api
     api.MeanTextConf.return_value = 90
-    api.GetUTF8Text.side_effect = readings
+    responses = iter(readings)
+    api.GetUTF8Text.side_effect = lambda: next(responses, "")
     monkeypatch.setattr(tesseract, "PyTessBaseAPI", lambda **kwargs: api)
     tokens = [ocr.Token("Headshot Rate", .95, 10, 10, 110, 26),
               ocr.Token("445%", .64, 38, 34, 82, 50),
@@ -155,6 +156,47 @@ def test_failed_second_pass_preserves_partial_stats(monkeypatch):
     assert ocr.extract_tokens_two_pass(original, lambda _: False) == tokens
 
 
+def test_summary_can_recover_more_digits_than_the_original_token(monkeypatch):
+    from app.core import tesseract
+    from app.core.parser import parse_stats
+
+    tokens = [
+        ocr.Token("Matches Played", .97, 0, 10, 105, 26),
+        ocr.Token("Wins", .97, 130, 10, 174, 26),
+        ocr.Token("Top 10", .97, 220, 10, 270, 26),
+        ocr.Token("Eliminations", .93, 319, 10, 409, 26),
+        ocr.Token("F/D Ratio", .94, 450, 10, 512, 26),
+        ocr.Token("bd", 0, 30, 34, 80, 66), ocr.Token("227", .98, 126, 34, 175, 66),
+        ocr.Token("a2", .44, 220, 34, 270, 66), ocr.Token("6209", .58, 325, 34, 404, 66),
+        ocr.Token("11.02", .74, 448, 34, 514, 66),
+    ]
+    numbers = iter(["568", "525", "6259"])
+    monkeypatch.setattr(tesseract, "read_stat_tile", lambda *a, **kw: (next(numbers), .96))
+    monkeypatch.setattr(tesseract, "read_tile", lambda *a, **kw: ("11.82", .99))
+    fixed = ocr.retry_ambiguous_counts(Image.new("RGB", (540, 80)), tokens)
+    parsed = parse_stats(fixed)
+    assert (parsed.matches, parsed.wins, parsed.top10, parsed.kd_ratio) == (568, 227, 525, 11.02)
+
+
+def test_misread_fd_label_and_wrong_digit_count_need_corroboration(monkeypatch):
+    from app.core import tesseract
+    from app.core.parser import parse_stats
+
+    tokens = [
+        ocr.Token("Matches Played", .98, 0, 10, 105, 26),
+        ocr.Token("Eliminations", .93, 130, 10, 220, 26),
+        ocr.Token("FYD Ratio", .55, 260, 10, 350, 26),
+        ocr.Token("438", .97, 30, 34, 80, 66),
+        ocr.Token("241", .61, 140, 34, 210, 66),
+        ocr.Token("21.0", .94, 264, 34, 342, 66),
+    ]
+    monkeypatch.setattr(tesseract, "read_stat_tile", lambda *a, **kw: ("9241", .88))
+    monkeypatch.setattr(tesseract, "read_tile", lambda *a, **kw: ("21.10", .95))
+    fixed = ocr.retry_ambiguous_counts(Image.new("RGB", (360, 80)), ocr.join_stat_headers(tokens))
+    parsed = parse_stats(fixed)
+    assert (parsed.matches, parsed.kd_ratio, parsed.ratio_label) == (438, 21.10, "F/D")
+
+
 def test_serverless_scan_and_pdf(monkeypatch):
     monkeypatch.setenv("OCR_ENGINE", "tesseract")
     monkeypatch.setenv("WARMUP_OCR", "false")
@@ -162,11 +204,12 @@ def test_serverless_scan_and_pdf(monkeypatch):
     get_settings.cache_clear()
     reset_model_cache()
     try:
-        image = Image.new("RGB", (860, 520), (26, 35, 53))
+        image = Image.new("RGB", (860, 740), (26, 35, 53))
         draw = ImageDraw.Draw(image)
         font = ImageFont.truetype(str(Path(reportlab.__file__).parent / "fonts" / "VeraBd.ttf"), 34)
         rows = [("Matches", "284"), ("K/D Ratio", "2.64"), ("Headshot %", "12.5%"),
-                ("Wins", "14"), ("Top 10", "72"), ("Damage", "485")]
+                ("Wins", "14"), ("Top 10", "72"), ("Damage", "485"),
+                ("Accuracy", "14.5%"), ("Avg Assists", "1.5"), ("Most Eliminations", "12")]
         for i, (name, value) in enumerate(rows):
             draw.text((70, 40 + i * 74), name, font=font, fill="white")
             draw.text((520, 40 + i * 74), value, font=font, fill="white")
@@ -178,7 +221,7 @@ def test_serverless_scan_and_pdf(monkeypatch):
             result = response.json()
             assert result["stats"] == dict(matches=284, kd_ratio=2.64, headshot_pct=12.5,
                                            wins=14, top10=72, damage=485, ar_play=False,
-                                           accuracy_pct=None, most_finishes=None, avg_assists=None)
+                                           accuracy_pct=14.5, most_finishes=12, avg_assists=1.5)
             assert result["meta"]["model_source"] == "trained"
             assert client.get("/api/health").json()["ocr_ready"]
             assert client.post("/api/report", json=result).content.startswith(b"%PDF")

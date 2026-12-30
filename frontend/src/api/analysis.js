@@ -1,5 +1,5 @@
-const CORE = ["matches", "kd_ratio", "headshot_pct"];
-const FIELDS = [...CORE, "wins", "top10", "damage", "accuracy_pct", "avg_assists", "most_finishes"];
+export const FIELDS = ["matches", "kd_ratio", "headshot_pct", "wins", "top10", "damage",
+  "accuracy_pct", "avg_assists", "most_finishes"];
 
 
 // Keep unknown or malformed values out of React text nodes and numeric inputs.
@@ -20,7 +20,7 @@ export function validAnalysis(data) {
   const validScores = unscored
     ? verdict.confidence === null && data.probabilities === null
     : source === "trained" && ["clean", "cheat"].includes(verdict?.level) &&
-      Number.isFinite(verdict.confidence) && CORE.every(key => Number.isFinite(data.stats?.[key])) &&
+      Number.isFinite(verdict.confidence) && FIELDS.every(key => Number.isFinite(data.stats?.[key])) &&
       ["aimbot", "recoil_script", "wallhack"].every(key => Number.isFinite(data.probabilities?.[key]));
   return Boolean(
     typeof data?.analysis_id === "string" && data.analysis_id && ["F/D", "K/D"].includes(data.meta?.ratio_label) &&

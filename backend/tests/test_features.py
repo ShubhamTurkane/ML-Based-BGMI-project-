@@ -231,3 +231,13 @@ def test_low_sample_flag() -> None:
     assert is_low_sample(0, 30) is True
     assert is_low_sample(5, 30) is True
     assert is_low_sample(284, 30) is False
+
+
+def test_ultimate_royale_uses_squad_signals_without_an_extra_penalty():
+    stats = dict(matches=588, kd_ratio=2.73, headshot_pct=22.3, accuracy_pct=7.6, top10=354,
+                 wins=269, avg_assists=1.9, damage=501.6, most_finishes=12)
+    for ratio, assists in [(2.73, 1.9), (13, 0.1)]:
+        stats.update(kd_ratio=ratio, avg_assists=assists)
+        ranked = build_features(stats, "average", "Ultimate Royale (Ranked)")
+        assert ranked.vector == build_features(stats, "average", "Squad").vector
+        assert ranked.values["low_support"] == (assists <= 0.5)
