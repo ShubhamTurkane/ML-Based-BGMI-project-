@@ -2,13 +2,49 @@
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-from PIL import Image, ImageOps, ImageStat
+from PIL import Image, ImageFilter, ImageOps, ImageStat
 from tesserocr import PSM, RIL, PyTessBaseAPI
 
 DATA_DIR = Path(__file__).with_name("tessdata")
+
+
+def read_stat_tile(
+    image: Image.Image, kind: Literal["rate", "average", "count"], *, votes: int = 2
+) -> tuple[str, float] | None:
+    """Require agreement on the printed digits and punctuation across crop variants."""
+    gray = image.convert("L")
+    if ImageStat.Stat(gray).mean[0] < 128:
+        gray = ImageOps.invert(gray)
+    gray = ImageOps.autocontrast(gray)
+    patterns = {"rate": r"\d{1,3}\.\d%", "average": r"\d{1,4}\.\d", "count": r"\d{1,7}"}
+    whitelist = {"rate": "0123456789.%", "average": "0123456789.", "count": "0123456789"}
+    readings: dict[str, list[float]] = {}
+    with PyTessBaseAPI(path=str(DATA_DIR), lang="eng", psm=PSM.SINGLE_LINE) as api:
+        api.SetVariable("tessedit_char_whitelist", whitelist[kind])
+        # Smaller sharpened crops preserve faint decimal points. The larger
+        # unsharpened versions help separate narrow 1s, 7s and 4s.
+        last_size = (60, 1.5) if kind == "average" else (48, 1.8)
+        for height, stretch in ((32, 1.5), (32, 1.25), (48, 1.5), last_size):
+            width = max(1, round(gray.width * stretch * height / gray.height))
+            tile = gray.resize((width, height), Image.Resampling.BICUBIC)
+            if height == 32:
+                tile = tile.filter(ImageFilter.UnsharpMask(radius=2, percent=170))
+            api.SetImage(tile)
+            text = api.GetUTF8Text().strip()
+            confidence = api.MeanTextConf() / 100
+            if confidence < 0.7 or not re.fullmatch(patterns[kind], text):
+                continue
+            if kind == "rate" and float(text[:-1]) > 100:
+                continue
+            readings.setdefault(text, []).append(confidence)
+    winners = [text for text, scores in readings.items() if len(scores) >= votes]
+    if len(winners) != 1:
+        return None
+    text = winners[0]
+    return text, max(readings[text])
 
 
 def read_tile(image: Image.Image, *, decimal: bool, digits: int | None = None) -> tuple[str, float] | None:

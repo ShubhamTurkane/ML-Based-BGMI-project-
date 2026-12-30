@@ -1,0 +1,19 @@
+My BGMI stats scanner read 7.29 as 71.28. That one mistake could have flagged a skilled player for cheating.
+
+The screenshot showed 671 finishes across 92 matches. A quick division gave me the correct F/D ratio. So I built that same check into CheatCheck. When the numbers disagree, the app asks you to review them before it gives a result.
+
+After seven years of competitive mobile gaming, I wanted to explore how much we can learn from a BATTLEGROUNDS MOBILE INDIA (BGMI) stats screenshot.
+
+With CheatCheck, you can upload a screenshot, correct the numbers the app reads, and download a PDF explaining which stats stood out.
+
+I built it with React, FastAPI, EasyOCR and scikit-learn. I trained the model on 3,000 synthetic profiles, including skilled players with unusual stats. Its real-world accuracy is still unverified, and a screenshot alone can’t prove cheating.
+
+CheatCheck is an independent community project. I’d love to hear from @KRAFTON India and fellow BGMI players. Which stat gets taken out of context most often, and why?
+
+🎮 Try CheatCheck
+https://ml-based-bgmi-project.vercel.app/
+
+💻 GitHub
+https://github.com/ShubhamTurkane/ML-Based-BGMI-project-
+
+#BGMI #MachineLearning #ComputerVision #GamingIndia #BuildInPublic

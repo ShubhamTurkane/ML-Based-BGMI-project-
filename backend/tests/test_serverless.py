@@ -2,7 +2,9 @@
 
 import io
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import pytest
 import reportlab
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
@@ -55,6 +57,87 @@ def test_split_english_summary_row_recovers_ambiguous_numbers(monkeypatch):
     parsed = parse_stats(ocr.join_top10_labels(fixed))
     assert (parsed.matches, parsed.kd_ratio, parsed.wins, parsed.top10) == (92, 7.29, 10, 73)
     assert parsed.ratio_label == "F/D"
+
+
+def test_reread_bgmi_rates_damage_and_eliminations(monkeypatch):
+    from app.core import tesseract
+    from app.core.parser import parse_stats
+
+    # The first read missed two dots and turned a 7 into a 1. The apparent
+    # 4144 eliminations would invalidate both 320 matches and 14.82 F/D.
+    tokens = [
+        ocr.Token("Matches Played", .96, 10, 10, 110, 26),
+        ocr.Token("Eliminations", .95, 150, 10, 240, 26),
+        ocr.Token("F/0", .39, 280, 10, 302, 26),
+        ocr.Token("Ratio", .91, 306, 10, 348, 26),
+        ocr.Token("320", .92, 40, 36, 80, 70),
+        ocr.Token("4144", .70, 160, 36, 230, 70),
+        ocr.Token("14.82", .96, 280, 36, 347, 70),
+        ocr.Token("Headshot Rate", .91, 10, 100, 108, 116),
+        ocr.Token("AVE", .87, 150, 100, 178, 116),
+        ocr.Token("Damage", .97, 182, 100, 236, 116),
+        ocr.Token("Accuracy", .95, 280, 100, 348, 116),
+        ocr.Token("126%", .76, 35, 124, 82, 140),
+        ocr.Token("24578", .93, 166, 124, 220, 140),
+        ocr.Token("112%", .93, 290, 124, 334, 140),
+    ]
+    # Replay just the native reader's responses, keeping the real vote,
+    # alignment, decimal and F/D checks in the test.
+    api = MagicMock()
+    api.__enter__.return_value = api
+    api.MeanTextConf.return_value = 91
+    api.GetUTF8Text.side_effect = [
+        "444", "4144", "4744", "4744",
+        "12.6%", "12.6%", "126%", "12.6%",
+        "2457.8", "24578", "2457.8", "24578",
+        "17.2%", "17.2%", "17.2%", "17.2%",
+    ]
+    monkeypatch.setattr(tesseract, "PyTessBaseAPI", lambda **kwargs: api)
+    image = Image.new("RGB", (360, 160))
+    fixed = ocr.retry_ambiguous_counts(image, ocr.join_stat_headers(tokens))
+    parsed = parse_stats(fixed)
+    assert (parsed.matches, parsed.kd_ratio, parsed.ratio_label) == (320, 14.82, "F/D")
+    assert (parsed.headshot_pct, parsed.damage, parsed.accuracy_pct) == (12.6, 2457.8, 17.2)
+    assert not parsed.uncertain
+
+
+@pytest.mark.parametrize("readings, expected", [
+    (["44.5%", "445%", "44.5%", "445%"], 44.5),
+    (["44.5%", "445%", "", "445%"], None),
+    (["44.5%", "44.5%", "14.5%", "14.5%"], None),
+])
+def test_missing_headshot_decimal_requires_agreeing_reads(monkeypatch, readings, expected):
+    from app.core import tesseract
+    from app.core.parser import parse_stats
+
+    api = MagicMock()
+    api.__enter__.return_value = api
+    api.MeanTextConf.return_value = 90
+    api.GetUTF8Text.side_effect = readings
+    monkeypatch.setattr(tesseract, "PyTessBaseAPI", lambda **kwargs: api)
+    tokens = [ocr.Token("Headshot Rate", .95, 10, 10, 110, 26),
+              ocr.Token("445%", .64, 38, 34, 82, 50),
+              ocr.Token("Headshots", .96, 150, 10, 220, 26),
+              ocr.Token("1991", .89, 170, 34, 200, 50)]
+    parsed = parse_stats(ocr.retry_ambiguous_counts(Image.new("RGB", (240, 60)), tokens))
+    if expected is None:
+        assert "headshot_pct" in parsed.uncertain
+    else:
+        assert not parsed.uncertain and parsed.headshot_pct == expected
+
+
+def test_second_pass_preserves_verified_damage_only_for_same_digits_and_box(monkeypatch):
+    image = Image.new("RGB", (500, 200))
+    header = ocr.Token("AVG Damage", .92, 10, 10, 110, 26)
+    value = ocr.Token("1447.5", .95, 35, 34, 85, 50)
+    first = [header, value]
+    second = [header, ocr.Token("14475", .96, 36, 34, 85, 50), ocr.Token("14", .93, 180, 34, 200, 50)]
+    monkeypatch.setattr(ocr, "extract_tokens", lambda im: first if im is image else second)
+    monkeypatch.setattr(ocr, "preprocess", lambda im, side: (im.copy(), 1.0))
+    result = ocr.extract_tokens_two_pass(image, lambda tokens: len(tokens) == 3)
+    assert [t.text for t in result] == ["AVG Damage", "1447.5", "14"]
+    for wrong in [ocr.Token("1447.9", .95, 35, 34, 85, 50), ocr.Token("1447.5", .95, 190, 34, 240, 50)]:
+        assert ocr.preserve_decimals(second, [header, wrong]) == second
 
 
 def test_failed_second_pass_preserves_partial_stats(monkeypatch):

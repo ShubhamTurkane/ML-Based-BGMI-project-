@@ -14,6 +14,10 @@ MIN_TOKEN_CONFIDENCE = 0.3
 MERGE_IOU_THRESHOLD = 0.6
 ROW_TOLERANCE_FACTOR = 0.6
 PREPROCESS_SCALE = 1.5
+RATE_HEADERS = {"headshot rate", "headshot %", "accuracy", "accuracy %"}
+AVERAGE_DAMAGE_HEADERS = {"avg damage", "avg. damage", "average damage"}
+COUNT_HEADERS = {"eliminations", "finishes", "total assists", "top 10", "matches played"}
+FD_HEADERS = {"f/d", "f/d ratio"}
 READTEXT_THREAD_NAME = "ocr-readtext"
 OCR_FAILED_MESSAGE = "Text recognition failed on the uploaded screenshot."
 
@@ -141,14 +145,19 @@ def extract_tokens(image: Image.Image) -> list[Token]:
 
 def join_stat_headers(tokens: list[Token]) -> list[Token]:
     """Keep the full column width when the OCR splits a centered header."""
-    suffixes = {"matches": "played", "f/d": "ratio", "f/o": "ratio", "k/d": "ratio", "headshot": "rate",
+    aliases = {"f/o": "F/D", "f/0": "F/D", "ave": "AVG", "tatal": "Total",
+               "mast": "Most", "etiminations": "Eliminations", "eliminatians": "Eliminations"}
+    tokens = [replace(t, text=aliases[t.text.casefold()]) if t.text.casefold() in aliases else t for t in tokens]
+    suffixes = {"matches": "played", "f/d": "ratio", "k/d": "ratio", "headshot": "rate",
                 "most": "eliminations finishes kills", "avg": "assists damage",
                 "avg.": "assists damage", "average": "assists damage", "total": "assists damage"}
     joined = list(tokens)
     consumed = set()
     for i, first in enumerate(tokens):
         suffix = suffixes.get(first.text.casefold())
-        if not suffix or first.confidence < MIN_TOKEN_CONFIDENCE:
+        # A clear "Rate" can also disambiguate a faint "Headshot" prefix.
+        faint_headshot = first.text.casefold() == "headshot" and first.confidence >= 0.2
+        if not suffix or (first.confidence < MIN_TOKEN_CONFIDENCE and not faint_headshot):
             continue
         for j, last in enumerate(tokens):
             if j in consumed or last.text.casefold() not in suffix.split() or last.confidence < MIN_TOKEN_CONFIDENCE:
@@ -158,9 +167,8 @@ def join_stat_headers(tokens: list[Token]) -> list[Token]:
             stacked = (first.text.casefold() in {"most", "avg", "avg.", "average", "total"}
                        and abs(first.cx - last.cx) <= height and 0 < last.cy - first.cy < height * 1.6)
             if inline or stacked:
-                prefix = "F/D" if first.text.casefold() == "f/o" else first.text
                 joined[i] = Token(
-                    f"{prefix} {last.text}", min(first.confidence, last.confidence),
+                    f"{first.text} {last.text}", (first.confidence + last.confidence) / 2,
                     min(first.x1, last.x1), min(first.y1, last.y1), max(first.x2, last.x2), max(first.y2, last.y2),
                 )
                 consumed.add(j)
@@ -189,11 +197,21 @@ def join_top10_labels(tokens: list[Token]) -> list[Token]:
     return [replacements.get(i, token) for i, token in enumerate(tokens) if i not in consumed]
 
 
+def tile_header(word: Token, headers: list[Token]) -> str | None:
+    """Use the closest label above the value, allowing for EasyOCR's padding."""
+    above = [h for h in headers if h.x1 <= word.cx <= h.x2
+             and -min(word.height, h.height) * 0.25 <= word.y1 - h.y2 <= 3 * h.height]
+    if not above:
+        return None
+    above.sort(key=lambda h: h.y2, reverse=True)
+    if len(above) > 1 and above[1].y2 >= above[0].y1:
+        return None
+    return above[0].text.casefold()
+
+
 def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Token]:
     """Limit numeric retries to the corresponding stats tiles at original resolution."""
-    ratios = {"f/d", "f/d ratio"}
-    labels = {"matches", "matches played", "wins", "top 10", "top id", "top10",
-              "eliminations", "finishes"} | ratios
+    labels = {"matches", "wins", "top id", "top10"} | FD_HEADERS | RATE_HEADERS | AVERAGE_DAMAGE_HEADERS | COUNT_HEADERS
     headers = [
         t for t in join_top10_labels(tokens)
         if t.confidence >= MIN_TOKEN_CONFIDENCE and t.text.casefold() in labels
@@ -203,16 +221,31 @@ def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Toke
     corrected = list(tokens)
     retries = 0
     for i, word in enumerate(tokens):
-        if retries >= 6:
+        if retries >= 10:
             break
-        if not re.fullmatch(r"[0-9OoDdIlSsZzqQbBa{.,]{1,7}", word.text):
+        if not 1 <= word.x2 - word.x1 <= 8 * word.height or word.height < 1 or len(word.text) > 9:
             continue
-        above = [h for h in headers if h.x1 <= word.cx <= h.x2
-                 and 0 <= word.y1 - h.y2 <= 3 * h.height]
-        if len(above) != 1:
+        label = tile_header(word, headers)
+        if not label:
             continue
-        decimal = above[0].text.casefold() in ratios
-        if decimal:
+        kind = None
+        votes = 2
+        digits = word.text.lstrip("'\u2018\u2019\ufffd")
+        if label in RATE_HEADERS:
+            if re.fullmatch(r"\d{1,3}[.,]\d{1,2}%", word.text):
+                if word.confidence >= 0.86:
+                    continue
+                votes = 3  # Stronger evidence to change an already plausible rate.
+            kind = "rate"
+        elif label in AVERAGE_DAMAGE_HEADERS:
+            if not digits.isdigit() or get_settings().damage_field_mode != "average":
+                continue
+            kind = "average"
+        elif label in COUNT_HEADERS and digits.isdigit() and word.confidence < 0.8:
+            kind = "count"
+        elif not re.fullmatch(r"[0-9OoDdIlSsZzqQbBa{.,]{1,7}", word.text):
+            continue
+        elif label in FD_HEADERS:
             if word.confidence >= 0.8 and re.fullmatch(r"\d{1,2}[.,]\d{1,2}", word.text):
                 continue
         elif "." in word.text or "," in word.text or (
@@ -225,16 +258,49 @@ def retry_ambiguous_counts(image: Image.Image, tokens: list[Token]) -> list[Toke
                round(word.x2) + pad, round(word.y2) + pad)
         retries += 1
         try:
-            from app.core.tesseract import read_count, read_tile
+            from app.core.tesseract import read_count, read_stat_tile, read_tile
 
             with image.crop(box) as crop:
-                result = read_tile(crop, decimal=True) if decimal else read_count(crop, len(word.text))
+                if kind:
+                    result = read_stat_tile(crop, kind, votes=votes)
+                    if result and kind == "average" and result[0].replace(".", "") != digits:
+                        continue
+                    if result and kind == "count" and (len(result[0]) != len(digits) or result[1] < word.confidence):
+                        continue
+                elif label in FD_HEADERS:
+                    result = read_tile(crop, decimal=True)
+                else:
+                    result = read_count(crop, len(word.text))
         except (ImportError, RuntimeError, OSError, ValueError):
             # A secondary reader failure should not discard the primary scan.
             break
         if result:
             corrected[i] = replace(word, text=result[0], confidence=result[1])
     return corrected
+
+
+def preserve_decimals(tokens: list[Token], other: list[Token]) -> list[Token]:
+    """Sharpening can erase a dot. Require the same box, digits and stat type."""
+    labels = RATE_HEADERS | AVERAGE_DAMAGE_HEADERS
+    headers = [t for t in tokens if t.text.casefold() in labels]
+    other_headers = [t for t in other if t.text.casefold() in labels]
+    decimals = [t for t in other if t.confidence >= 0.7 and re.fullmatch(r"\d{1,4}\.\d%?", t.text)]
+    result = list(tokens)
+    for i, word in enumerate(tokens):
+        if not re.fullmatch(r"\d{2,5}%?", word.text):
+            continue
+        label = tile_header(word, headers)
+        if word.text.endswith("%"):
+            if label not in RATE_HEADERS or int(word.text[:-1]) <= 100:
+                continue
+        elif label not in AVERAGE_DAMAGE_HEADERS or get_settings().damage_field_mode != "average":
+            continue
+        for candidate in decimals:
+            if (candidate.text.replace(".", "") == word.text and iou(word, candidate) >= MERGE_IOU_THRESHOLD
+                    and tile_header(candidate, other_headers) == label):
+                result[i] = candidate
+                break
+    return result
 
 
 def extract_tokens_two_pass(
@@ -256,9 +322,10 @@ def extract_tokens_two_pass(
     if not second_pass:
         return first_pass
     rescaled = [rescale_token(token, 1.0 / scale) for token in second_pass]
+    rescaled = preserve_decimals(rescaled, first_pass)
     if required_present(rescaled):
         return rescaled
-    return merge_tokens(first_pass, rescaled)
+    return merge_tokens(preserve_decimals(first_pass, rescaled), rescaled)
 
 
 def downscale(image: Image.Image, max_side: int) -> tuple[Image.Image, float]:
